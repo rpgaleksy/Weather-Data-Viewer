@@ -19,6 +19,7 @@ from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
 
 
 TimeMode = str
+DataMode = str
 
 TIME_MODES: tuple[tuple[TimeMode, str], ...] = (
     ("day", "Tag"),
@@ -26,6 +27,12 @@ TIME_MODES: tuple[tuple[TimeMode, str], ...] = (
     ("month", "Monat"),
     ("year", "Jahr"),
     ("all", "Alle"),
+)
+
+DATA_MODES: tuple[tuple[DataMode, str], ...] = (
+    ("temperature", "Temperatur"),
+    ("humidity", "Feuchtigkeit"),
+    ("both", "Beide"),
 )
 
 GERMAN_MONTHS = (
@@ -228,6 +235,7 @@ class SensorDataViewerApp:
         self.filtered_records: list[SensorMeasurement] = []
         self.selected_date: date | None = None
         self.time_mode: TimeMode = "all"
+        self.data_mode: DataMode = "both"
 
         self.status_var = tk.StringVar(value="Keine Datei geladen")
         self.window_label_var = tk.StringVar(value="Alle")
@@ -235,8 +243,17 @@ class SensorDataViewerApp:
         self.temperature_chip_var = tk.StringVar(value="Temp Keine Daten")
         self.humidity_chip_var = tk.StringVar(value="Feuchte Keine Daten")
         self.mode_buttons: dict[TimeMode, DarkControlButton] = {}
+        self.data_mode_buttons: dict[DataMode, DarkControlButton] = {}
+        self.axis_limit_vars = {
+            "temp_min": tk.StringVar(value="auto"),
+            "temp_max": tk.StringVar(value="auto"),
+            "humidity_min": tk.StringVar(value="auto"),
+            "humidity_max": tk.StringVar(value="auto"),
+        }
+        self.axis_limit_entries: dict[str, tk.Entry] = {}
         self.chip_widgets: list[tk.Frame] = []
         self._control_layout: str | None = None
+        self._bottom_layout: str | None = None
 
         self._configure_style()
         self._build_layout()
@@ -300,6 +317,8 @@ class SensorDataViewerApp:
         self._style_navigation_toolbar()
         self.nav_toolbar.pack(side=tk.TOP, fill=tk.X)
 
+        self.create_bottom_control_bar()
+
         self.status_label = ttk.Label(
             self.root,
             textvariable=self.status_var,
@@ -320,15 +339,7 @@ class SensorDataViewerApp:
         self.time_control_frame.columnconfigure(1, weight=1)
 
         self.left_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
-        self.left_frame.grid(row=0, column=0, sticky="w", padx=18, pady=14)
-
-        tk.Label(
-            self.left_frame,
-            text="Zeitraum",
-            bg=self.panel_bg,
-            fg=self.muted,
-            font=("Arial", 11),
-        ).pack(anchor="w", pady=(0, 8))
+        self.left_frame.grid(row=0, column=0, sticky="w", padx=18, pady=18)
 
         segment_frame = tk.Frame(
             self.left_frame,
@@ -354,7 +365,7 @@ class SensorDataViewerApp:
             self.mode_buttons[mode] = button
 
         self.center_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
-        self.center_frame.grid(row=0, column=1, sticky="nsew", padx=12, pady=14)
+        self.center_frame.grid(row=0, column=1, sticky="nsew", padx=12, pady=18)
         self.center_frame.columnconfigure(1, weight=1)
 
         self.prev_button = self._create_roundish_button(
@@ -362,7 +373,7 @@ class SensorDataViewerApp:
             "←",
             lambda: self.shift_time_window(-1),
         )
-        self.prev_button.grid(row=0, column=0, padx=(0, 12), pady=(25, 0))
+        self.prev_button.grid(row=0, column=0, padx=(0, 12), pady=0)
 
         self.window_label = tk.Label(
             self.center_frame,
@@ -371,17 +382,17 @@ class SensorDataViewerApp:
             fg=self.text,
             font=("Arial", 22, "bold"),
         )
-        self.window_label.grid(row=0, column=1, sticky="ew", pady=(25, 0))
+        self.window_label.grid(row=0, column=1, sticky="ew", pady=0)
 
         self.next_button = self._create_roundish_button(
             self.center_frame,
             "→",
             lambda: self.shift_time_window(1),
         )
-        self.next_button.grid(row=0, column=2, padx=(12, 0), pady=(25, 0))
+        self.next_button.grid(row=0, column=2, padx=(12, 0), pady=0)
 
         self.chips_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
-        self.chips_frame.grid(row=0, column=2, sticky="e", padx=18, pady=14)
+        self.chips_frame.grid(row=0, column=2, sticky="e", padx=18, pady=18)
 
         self.chip_widgets = [
             self._create_chip(self.chips_frame, "◷", self.time_range_chip_var),
@@ -392,6 +403,84 @@ class SensorDataViewerApp:
         self.time_control_frame.bind("<Configure>", self._update_time_control_layout)
 
         self.update_time_display()
+
+    def create_bottom_control_bar(self) -> None:
+        self.bottom_control_frame = tk.Frame(
+            self.root,
+            bg=self.panel_bg,
+            highlightthickness=1,
+            highlightbackground=self.panel_border,
+            highlightcolor=self.panel_border,
+        )
+        self.bottom_control_frame.pack(side=tk.TOP, fill=tk.X, padx=18, pady=(0, 12))
+        self.bottom_control_frame.columnconfigure(1, weight=1)
+
+        self.data_mode_frame = tk.Frame(
+            self.bottom_control_frame,
+            bg=self.control_bg,
+            highlightthickness=1,
+            highlightbackground=self.panel_border,
+        )
+        self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=18, pady=16)
+
+        for column, (mode, label) in enumerate(DATA_MODES):
+            self.data_mode_frame.columnconfigure(column, weight=1, uniform="data_segments")
+            button = DarkControlButton(
+                self.data_mode_frame,
+                text=label,
+                command=lambda selected_mode=mode: self.set_data_mode(selected_mode),
+                width=11,
+                padx=8,
+                pady=9,
+                font=("Arial", 12),
+                colors=self.button_colors,
+            )
+            button.grid(row=0, column=column, sticky="nsew")
+            self.data_mode_buttons[mode] = button
+
+        self.axis_controls_frame = tk.Frame(self.bottom_control_frame, bg=self.panel_bg)
+        self.axis_controls_frame.grid(row=0, column=1, sticky="e", padx=18, pady=16)
+
+        axis_controls = (
+            ("Temp min", "temp_min"),
+            ("Temp max", "temp_max"),
+            ("Feuchte min", "humidity_min"),
+            ("Feuchte max", "humidity_max"),
+        )
+        for column, (label, key) in enumerate(axis_controls):
+            pair = tk.Frame(self.axis_controls_frame, bg=self.panel_bg)
+            pair.grid(row=0, column=column, sticky="w", padx=(0, 18 if column < 3 else 0))
+            tk.Label(
+                pair,
+                text=label,
+                bg=self.panel_bg,
+                fg=self.muted,
+                font=("Arial", 10),
+            ).pack(side=tk.LEFT, padx=(0, 8))
+            entry = tk.Entry(
+                pair,
+                textvariable=self.axis_limit_vars[key],
+                width=8,
+                bg=self.control_bg,
+                fg=self.text,
+                insertbackground=self.text,
+                disabledforeground=self.disabled_text,
+                relief=tk.FLAT,
+                borderwidth=0,
+                highlightthickness=1,
+                highlightbackground=self.panel_border,
+                highlightcolor=self.button_active,
+                justify=tk.CENTER,
+                font=("Arial", 11),
+            )
+            entry.pack(side=tk.LEFT, ipady=7)
+            entry.bind("<KeyRelease>", self._on_axis_limit_changed)
+            entry.bind("<Return>", self._on_axis_limit_changed)
+            entry.bind("<FocusOut>", self._on_axis_limit_changed)
+            self.axis_limit_entries[key] = entry
+
+        self._style_data_mode_buttons()
+        self.bottom_control_frame.bind("<Configure>", self._update_bottom_control_layout)
 
     def _update_time_control_layout(self, event: tk.Event | None = None) -> None:
         width = event.width if event is not None else self.time_control_frame.winfo_width()
@@ -416,14 +505,14 @@ class SensorDataViewerApp:
 
         if layout == "wide":
             self.time_control_frame.columnconfigure(1, weight=1)
-            self.left_frame.grid(row=0, column=0, sticky="w", padx=18, pady=14)
-            self.center_frame.grid(row=0, column=1, sticky="ew", padx=12, pady=14)
-            self.chips_frame.grid(row=0, column=2, sticky="e", padx=18, pady=14)
+            self.left_frame.grid(row=0, column=0, sticky="w", padx=18, pady=18)
+            self.center_frame.grid(row=0, column=1, sticky="ew", padx=12, pady=18)
+            self.chips_frame.grid(row=0, column=2, sticky="e", padx=18, pady=18)
             self._layout_chips(compact=False)
         elif layout == "compact":
             self.time_control_frame.columnconfigure(1, weight=1)
-            self.left_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
-            self.center_frame.grid(row=0, column=1, sticky="ew", padx=12, pady=(14, 8))
+            self.left_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(16, 8))
+            self.center_frame.grid(row=0, column=1, sticky="ew", padx=12, pady=(16, 8))
             self.chips_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
             self._layout_chips(compact=False)
         else:
@@ -432,6 +521,47 @@ class SensorDataViewerApp:
             self.center_frame.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
             self.chips_frame.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 14))
             self._layout_chips(compact=True)
+
+    def _update_bottom_control_layout(self, event: tk.Event | None = None) -> None:
+        width = event.width if event is not None else self.bottom_control_frame.winfo_width()
+        layout = "compact" if width < 980 else "wide"
+
+        if layout == self._bottom_layout:
+            return
+        self._bottom_layout = layout
+
+        self.data_mode_frame.grid_forget()
+        self.axis_controls_frame.grid_forget()
+        for column in range(2):
+            self.bottom_control_frame.columnconfigure(column, weight=0)
+
+        if layout == "wide":
+            self.bottom_control_frame.columnconfigure(1, weight=1)
+            self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=18, pady=16)
+            self.axis_controls_frame.grid(row=0, column=1, sticky="e", padx=18, pady=16)
+            self._layout_axis_controls(compact=False)
+        else:
+            self.bottom_control_frame.columnconfigure(0, weight=1)
+            self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
+            self.axis_controls_frame.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 14))
+            self._layout_axis_controls(compact=True)
+
+    def _layout_axis_controls(self, compact: bool) -> None:
+        pairs = list(self.axis_controls_frame.winfo_children())
+        for pair in pairs:
+            pair.grid_forget()
+        for column in range(4):
+            self.axis_controls_frame.columnconfigure(column, weight=0)
+
+        if compact:
+            for index, pair in enumerate(pairs):
+                row = index // 2
+                column = index % 2
+                self.axis_controls_frame.columnconfigure(column, weight=1)
+                pair.grid(row=row, column=column, sticky="w", padx=(0, 16), pady=(0, 8))
+        else:
+            for column, pair in enumerate(pairs):
+                pair.grid(row=0, column=column, sticky="w", padx=(0, 18 if column < 3 else 0))
 
     def _layout_chips(self, compact: bool) -> None:
         for chip in self.chip_widgets:
@@ -453,6 +583,14 @@ class SensorDataViewerApp:
         self.time_mode = mode
         self.update_time_display()
         self.update_info_chips()
+        self.update_plot()
+
+    def set_data_mode(self, mode: DataMode) -> None:
+        self.data_mode = mode
+        self._style_data_mode_buttons()
+        self.update_plot()
+
+    def _on_axis_limit_changed(self, _event: tk.Event | None = None) -> None:
         self.update_plot()
 
     def shift_time_window(self, direction: int) -> None:
@@ -565,6 +703,7 @@ class SensorDataViewerApp:
         self.axis_temperature.clear()
         self.axis_humidity.clear()
         self._style_axes()
+        self._configure_value_axes()
 
         timestamps = [record.timestamp for record in records]
         temperatures = [
@@ -577,32 +716,27 @@ class SensorDataViewerApp:
         ]
 
         if timestamps:
-            temp_line = self.axis_temperature.plot(
-                timestamps,
-                temperatures,
-                color=self.temperature_color,
-                linewidth=1.4,
-                marker=".",
-                markersize=3,
-                label="Temperatur (°C)",
-            )
-            humidity_line = self.axis_humidity.plot(
-                timestamps,
-                humidities,
-                color=self.humidity_color,
-                linewidth=1.4,
-                marker=".",
-                markersize=3,
-                label="Luftfeuchtigkeit (%)",
-            )
+            if self.data_mode in {"temperature", "both"}:
+                self.axis_temperature.plot(
+                    timestamps,
+                    temperatures,
+                    color=self.temperature_color,
+                    linewidth=1.4,
+                    marker=".",
+                    markersize=3,
+                )
 
-            lines = temp_line + humidity_line
-            labels = [line.get_label() for line in lines]
-            legend = self.axis_temperature.legend(lines, labels, loc="upper left")
-            legend.get_frame().set_facecolor(self.panel_bg)
-            legend.get_frame().set_edgecolor(self.panel_border)
-            for text in legend.get_texts():
-                text.set_color(self.text)
+            if self.data_mode in {"humidity", "both"}:
+                self.axis_humidity.plot(
+                    timestamps,
+                    humidities,
+                    color=self.humidity_color,
+                    linewidth=1.4,
+                    marker=".",
+                    markersize=3,
+                )
+
+            self._apply_axis_limits()
 
             start, end = self.get_current_time_window()
             if start is not None and end is not None:
@@ -648,6 +782,100 @@ class SensorDataViewerApp:
         self.axis_humidity.tick_params(axis="y", colors=self.humidity_color)
         self.axis_temperature.grid(True, color="#2a3442", linestyle="--", linewidth=0.8, alpha=0.7)
 
+    def _configure_value_axes(self) -> None:
+        show_temperature = self.data_mode in {"temperature", "both"}
+        show_humidity = self.data_mode in {"humidity", "both"}
+
+        self.axis_temperature.yaxis.set_visible(show_temperature)
+        self.axis_temperature.spines["left"].set_visible(show_temperature)
+        self.axis_temperature.set_ylabel(
+            "Temperatur (°C)" if show_temperature else "",
+            color=self.temperature_color,
+        )
+
+        self.axis_humidity.yaxis.set_visible(show_humidity)
+        self.axis_humidity.spines["right"].set_visible(show_humidity)
+        self.axis_humidity.set_ylabel(
+            "Luftfeuchtigkeit (%)" if show_humidity else "",
+            color=self.humidity_color,
+        )
+
+        if self.data_mode == "humidity":
+            self.axis_temperature.tick_params(axis="y", left=False, labelleft=False)
+            self.axis_temperature.spines["left"].set_visible(False)
+        else:
+            self.axis_temperature.tick_params(axis="y", left=True, labelleft=True)
+
+    def _apply_axis_limits(self) -> None:
+        temp_min = self._parse_axis_limit("temp_min")
+        temp_max = self._parse_axis_limit("temp_max")
+        humidity_min = self._parse_axis_limit("humidity_min")
+        humidity_max = self._parse_axis_limit("humidity_max")
+
+        if self.data_mode in {"temperature", "both"}:
+            self._apply_single_axis_limits(
+                self.axis_temperature,
+                temp_min,
+                temp_max,
+                "Temperatur",
+                "temp_min",
+                "temp_max",
+            )
+
+        if self.data_mode in {"humidity", "both"}:
+            self._apply_single_axis_limits(
+                self.axis_humidity,
+                humidity_min,
+                humidity_max,
+                "Feuchte",
+                "humidity_min",
+                "humidity_max",
+            )
+
+    def _apply_single_axis_limits(
+        self,
+        axis,
+        minimum: float | None,
+        maximum: float | None,
+        label: str,
+        min_key: str,
+        max_key: str,
+    ) -> None:
+        if minimum is not None and maximum is not None and minimum >= maximum:
+            self._mark_axis_limit_invalid(min_key)
+            self._mark_axis_limit_invalid(max_key)
+            self.status_var.set(f"{label}: min muss kleiner als max sein")
+            return
+
+        if minimum is not None:
+            axis.set_ylim(bottom=minimum)
+        if maximum is not None:
+            axis.set_ylim(top=maximum)
+
+    def _parse_axis_limit(self, key: str) -> float | None:
+        value = self.axis_limit_vars[key].get().strip()
+        entry = self.axis_limit_entries[key]
+
+        if value == "" or value.lower() == "auto":
+            entry.configure(highlightbackground=self.panel_border, highlightcolor=self.button_active)
+            return None
+
+        try:
+            parsed = float(value.replace(",", "."))
+        except ValueError:
+            self._mark_axis_limit_invalid(key)
+            self.status_var.set(f"Ungültiges Achsenlimit ignoriert: {value}")
+            return None
+
+        entry.configure(highlightbackground=self.panel_border, highlightcolor=self.button_active)
+        return parsed
+
+    def _mark_axis_limit_invalid(self, key: str) -> None:
+        self.axis_limit_entries[key].configure(
+            highlightbackground="#ef4444",
+            highlightcolor="#ef4444",
+        )
+
     def _style_navigation_toolbar(self) -> None:
         self.nav_toolbar.configure(background=self.panel_bg)
         for child in self.nav_toolbar.winfo_children():
@@ -659,6 +887,10 @@ class SensorDataViewerApp:
     def _style_mode_buttons(self) -> None:
         for mode, button in self.mode_buttons.items():
             button.set_selected(mode == self.time_mode)
+
+    def _style_data_mode_buttons(self) -> None:
+        for mode, button in self.data_mode_buttons.items():
+            button.set_selected(mode == self.data_mode)
 
     def _update_navigation_state(self) -> None:
         enabled = not (self.time_mode == "all" or self.selected_date is None)
