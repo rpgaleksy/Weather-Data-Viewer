@@ -1,6 +1,6 @@
 # Sensor Data Viewer
 
-Grundgerüst für einen Sensor Data Viewer. Der aktuelle Stand enthält noch keine GUI und keine Plots, sondern einen robusten Daten-Layer zum Einlesen und Normalisieren von CSV-Exporten.
+Grundgerüst für einen Sensor Data Viewer. Der aktuelle Stand enthält einen robusten Daten-Layer zum Einlesen und Normalisieren von CSV-Exporten sowie einen ersten einfachen Tkinter-Prototyp mit Matplotlib-Plot.
 
 ## Installation
 
@@ -13,10 +13,19 @@ pip install -r requirements.txt
 ## Start
 
 ```bash
-python main.py beispiel.csv
+python main.py
 ```
 
-Der CLI-Test gibt erkannte Spalten, Anzahl gültiger Messpunkte, Warnungen, Zeitbereich, Min/Max-Werte und die ersten fünf normalisierten Zeilen aus.
+Beim Start sucht die App im aktuellen Arbeitsordner nach der ersten `.csv`-Datei und lädt sie automatisch, wenn eine vorhanden ist. Über den Button `CSV öffnen` kann jederzeit eine andere Datei geladen werden.
+
+Optional kann ein Pfad zu einer Datei oder einem Ordner übergeben werden:
+
+```bash
+python main.py beispiel.csv
+python main.py /pfad/zum/csv-ordner
+```
+
+Die Oberfläche zeigt Temperatur und Luftfeuchtigkeit gemeinsam über die gesamte Zeit. Temperatur und Feuchtigkeit verwenden zwei getrennte Y-Achsen. Die Matplotlib-Toolbar bietet Zoom und Pan.
 
 ## Internes Datenformat
 
