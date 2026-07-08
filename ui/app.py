@@ -50,7 +50,7 @@ class SensorDataViewerApp:
         self.root = tk.Tk()
         self.root.title("Sensor Data Viewer")
         self.root.geometry("1180x760")
-        self.root.minsize(940, 560)
+        self.root.minsize(820, 560)
 
         self.bg = "#0b1118"
         self.panel_bg = "#111a24"
@@ -59,6 +59,9 @@ class SensorDataViewerApp:
         self.button_bg = "#121c28"
         self.button_active = "#1976f3"
         self.button_hover = "#1d2a3a"
+        self.button_pressed = "#145fc4"
+        self.button_disabled = "#0d1520"
+        self.disabled_text = "#7b8797"
         self.text = "#eef2f7"
         self.muted = "#a8b2c1"
         self.temperature_color = "#f59e0b"
@@ -77,6 +80,8 @@ class SensorDataViewerApp:
         self.temperature_chip_var = tk.StringVar(value="Temp Keine Daten")
         self.humidity_chip_var = tk.StringVar(value="Feuchte Keine Daten")
         self.mode_buttons: dict[TimeMode, tk.Button] = {}
+        self.chip_widgets: list[tk.Frame] = []
+        self._control_layout: str | None = None
 
         self._configure_style()
         self._build_layout()
@@ -104,11 +109,63 @@ class SensorDataViewerApp:
             "TButton",
             background=self.button_bg,
             foreground=self.text,
-            borderwidth=0,
+            bordercolor=self.panel_border,
+            lightcolor=self.button_bg,
+            darkcolor=self.button_bg,
+            focuscolor=self.panel_border,
+            borderwidth=1,
             focusthickness=0,
             padding=(14, 8),
         )
-        style.map("TButton", background=[("active", self.button_hover)])
+        button_state_map = {
+            "background": [
+                ("disabled", self.button_disabled),
+                ("selected", self.button_active),
+                ("pressed", self.button_pressed),
+                ("active", self.button_hover),
+                ("focus", self.button_bg),
+                ("!disabled", self.button_bg),
+            ],
+            "foreground": [
+                ("disabled", self.disabled_text),
+                ("selected", "#ffffff"),
+                ("pressed", "#ffffff"),
+                ("active", "#ffffff"),
+                ("focus", self.text),
+                ("!disabled", self.text),
+            ],
+            "bordercolor": [
+                ("disabled", "#1a2432"),
+                ("selected", self.button_active),
+                ("focus", self.button_active),
+                ("active", "#314258"),
+                ("!disabled", self.panel_border),
+            ],
+            "lightcolor": [
+                ("pressed", self.button_pressed),
+                ("active", self.button_hover),
+                ("!disabled", self.button_bg),
+            ],
+            "darkcolor": [
+                ("pressed", self.button_pressed),
+                ("active", self.button_hover),
+                ("!disabled", self.button_bg),
+            ],
+        }
+        style.map("TButton", **button_state_map)
+        style.configure(
+            "Dark.TButton",
+            background=self.button_bg,
+            foreground=self.text,
+            bordercolor=self.panel_border,
+            lightcolor=self.button_bg,
+            darkcolor=self.button_bg,
+            focuscolor=self.panel_border,
+            borderwidth=1,
+            focusthickness=0,
+            padding=(14, 8),
+        )
+        style.map("Dark.TButton", **button_state_map)
         style.configure(
             "Status.TLabel",
             background=self.panel_bg,
@@ -124,6 +181,7 @@ class SensorDataViewerApp:
             self.top_bar,
             text="CSV öffnen",
             command=self._choose_csv,
+            style="Dark.TButton",
         )
         open_button.pack(side=tk.LEFT)
 
@@ -163,11 +221,11 @@ class SensorDataViewerApp:
         self.time_control_frame.pack(side=tk.TOP, fill=tk.X, padx=18, pady=(8, 12))
         self.time_control_frame.columnconfigure(1, weight=1)
 
-        left_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
-        left_frame.grid(row=0, column=0, sticky="w", padx=22, pady=16)
+        self.left_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
+        self.left_frame.grid(row=0, column=0, sticky="w", padx=18, pady=14)
 
         tk.Label(
-            left_frame,
+            self.left_frame,
             text="Zeitraum",
             bg=self.panel_bg,
             fg=self.muted,
@@ -175,7 +233,7 @@ class SensorDataViewerApp:
         ).pack(anchor="w", pady=(0, 8))
 
         segment_frame = tk.Frame(
-            left_frame,
+            self.left_frame,
             bg=self.control_bg,
             highlightthickness=1,
             highlightbackground=self.panel_border,
@@ -191,51 +249,118 @@ class SensorDataViewerApp:
                 fg=self.text,
                 activebackground=self.button_hover,
                 activeforeground=self.text,
+                disabledforeground=self.disabled_text,
                 relief=tk.FLAT,
                 borderwidth=0,
-                padx=22,
-                pady=10,
+                highlightthickness=1,
+                highlightbackground=self.panel_border,
+                highlightcolor=self.button_active,
+                padx=16,
+                pady=9,
                 font=("Arial", 12),
                 cursor="hand2",
+                takefocus=True,
+                default=tk.DISABLED,
+                overrelief=tk.FLAT,
             )
             button.pack(side=tk.LEFT)
             self.mode_buttons[mode] = button
 
-        center_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
-        center_frame.grid(row=0, column=1, sticky="nsew", padx=16, pady=16)
-        center_frame.columnconfigure(1, weight=1)
+        self.center_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
+        self.center_frame.grid(row=0, column=1, sticky="nsew", padx=12, pady=14)
+        self.center_frame.columnconfigure(1, weight=1)
 
         self.prev_button = self._create_roundish_button(
-            center_frame,
+            self.center_frame,
             "←",
             lambda: self.shift_time_window(-1),
         )
-        self.prev_button.grid(row=0, column=0, padx=(0, 16), pady=(25, 0))
+        self.prev_button.grid(row=0, column=0, padx=(0, 12), pady=(25, 0))
 
         self.window_label = tk.Label(
-            center_frame,
+            self.center_frame,
             textvariable=self.window_label_var,
             bg=self.panel_bg,
             fg=self.text,
-            font=("Arial", 24, "bold"),
+            font=("Arial", 22, "bold"),
         )
         self.window_label.grid(row=0, column=1, sticky="ew", pady=(25, 0))
 
         self.next_button = self._create_roundish_button(
-            center_frame,
+            self.center_frame,
             "→",
             lambda: self.shift_time_window(1),
         )
-        self.next_button.grid(row=0, column=2, padx=(16, 0), pady=(25, 0))
+        self.next_button.grid(row=0, column=2, padx=(12, 0), pady=(25, 0))
 
-        chips_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
-        chips_frame.grid(row=0, column=2, sticky="e", padx=18, pady=16)
+        self.chips_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
+        self.chips_frame.grid(row=0, column=2, sticky="e", padx=18, pady=14)
 
-        self._create_chip(chips_frame, "◷", self.time_range_chip_var).pack(side=tk.LEFT, padx=(0, 8))
-        self._create_chip(chips_frame, "♨", self.temperature_chip_var).pack(side=tk.LEFT, padx=(0, 8))
-        self._create_chip(chips_frame, "♢", self.humidity_chip_var).pack(side=tk.LEFT)
+        self.chip_widgets = [
+            self._create_chip(self.chips_frame, "◷", self.time_range_chip_var),
+            self._create_chip(self.chips_frame, "♨", self.temperature_chip_var),
+            self._create_chip(self.chips_frame, "♢", self.humidity_chip_var),
+        ]
+        self._layout_chips(compact=False)
+        self.time_control_frame.bind("<Configure>", self._update_time_control_layout)
 
         self.update_time_display()
+
+    def _update_time_control_layout(self, event: tk.Event | None = None) -> None:
+        width = event.width if event is not None else self.time_control_frame.winfo_width()
+        if width < 760:
+            layout = "narrow"
+        elif width < 1080:
+            layout = "compact"
+        else:
+            layout = "wide"
+
+        if layout == self._control_layout:
+            return
+        self._control_layout = layout
+
+        for widget in (self.left_frame, self.center_frame, self.chips_frame):
+            widget.grid_forget()
+
+        for column in range(3):
+            self.time_control_frame.columnconfigure(column, weight=0)
+        for row in range(3):
+            self.time_control_frame.rowconfigure(row, weight=0)
+
+        if layout == "wide":
+            self.time_control_frame.columnconfigure(1, weight=1)
+            self.left_frame.grid(row=0, column=0, sticky="w", padx=18, pady=14)
+            self.center_frame.grid(row=0, column=1, sticky="ew", padx=12, pady=14)
+            self.chips_frame.grid(row=0, column=2, sticky="e", padx=18, pady=14)
+            self._layout_chips(compact=False)
+        elif layout == "compact":
+            self.time_control_frame.columnconfigure(1, weight=1)
+            self.left_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
+            self.center_frame.grid(row=0, column=1, sticky="ew", padx=12, pady=(14, 8))
+            self.chips_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
+            self._layout_chips(compact=False)
+        else:
+            self.time_control_frame.columnconfigure(0, weight=1)
+            self.left_frame.grid(row=0, column=0, sticky="w", padx=14, pady=(14, 8))
+            self.center_frame.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+            self.chips_frame.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 14))
+            self._layout_chips(compact=True)
+
+    def _layout_chips(self, compact: bool) -> None:
+        for chip in self.chip_widgets:
+            chip.grid_forget()
+
+        for column in range(3):
+            self.chips_frame.columnconfigure(column, weight=0)
+
+        if compact:
+            self.chips_frame.columnconfigure(0, weight=1)
+            for row, chip in enumerate(self.chip_widgets):
+                chip.grid(row=row, column=0, sticky="ew", padx=0, pady=(0, 6))
+        else:
+            for column, chip in enumerate(self.chip_widgets):
+                self.chips_frame.columnconfigure(column, weight=1)
+                chip.grid(row=0, column=column, sticky="ew", padx=(0, 8 if column < 2 else 0))
 
     def set_time_mode(self, mode: TimeMode) -> None:
         self.time_mode = mode
@@ -447,20 +572,36 @@ class SensorDataViewerApp:
     def _style_mode_buttons(self) -> None:
         for mode, button in self.mode_buttons.items():
             is_active = mode == self.time_mode
+            background = self.button_active if is_active else self.button_bg
+            hover = self.button_active if is_active else self.button_hover
             button.configure(
-                bg=self.button_active if is_active else self.button_bg,
-                activebackground=self.button_active if is_active else self.button_hover,
+                bg=background,
                 fg="#ffffff" if is_active else self.text,
+                activebackground=hover,
+                activeforeground="#ffffff" if is_active else self.text,
+                disabledforeground=self.disabled_text,
+                highlightbackground=self.button_active if is_active else self.panel_border,
+                highlightcolor=self.button_active,
+                default=tk.DISABLED,
+                relief=tk.FLAT,
+                overrelief=tk.FLAT,
             )
 
     def _update_navigation_state(self) -> None:
         state = tk.DISABLED if self.time_mode == "all" or self.selected_date is None else tk.NORMAL
-        disabled_bg = "#0d1520"
         for button in (self.prev_button, self.next_button):
+            enabled = state == tk.NORMAL
             button.configure(
                 state=state,
-                bg=disabled_bg if state == tk.DISABLED else self.button_bg,
-                disabledforeground="#526070",
+                bg=self.button_bg if enabled else self.button_disabled,
+                fg=self.text if enabled else self.disabled_text,
+                activebackground=self.button_hover if enabled else self.button_disabled,
+                activeforeground="#ffffff" if enabled else self.disabled_text,
+                disabledforeground=self.disabled_text,
+                highlightbackground=self.panel_border,
+                highlightcolor=self.button_active,
+                relief=tk.FLAT,
+                overrelief=tk.FLAT,
             )
 
     def _create_roundish_button(self, parent: tk.Widget, text: str, command) -> tk.Button:
@@ -471,13 +612,20 @@ class SensorDataViewerApp:
             bg=self.button_bg,
             fg=self.text,
             activebackground=self.button_hover,
-            activeforeground=self.text,
+            activeforeground="#ffffff",
+            disabledforeground=self.disabled_text,
             relief=tk.FLAT,
             borderwidth=0,
-            padx=16,
-            pady=10,
-            font=("Arial", 18),
+            highlightthickness=1,
+            highlightbackground=self.panel_border,
+            highlightcolor=self.button_active,
+            padx=13,
+            pady=8,
+            font=("Arial", 17),
             cursor="hand2",
+            takefocus=True,
+            default=tk.DISABLED,
+            overrelief=tk.FLAT,
         )
 
     def _create_chip(self, parent: tk.Widget, icon: str, variable: tk.StringVar) -> tk.Frame:
@@ -492,15 +640,15 @@ class SensorDataViewerApp:
             text=icon,
             bg=self.control_bg,
             fg=self.text,
-            font=("Arial", 13),
-        ).pack(side=tk.LEFT, padx=(12, 6), pady=10)
+            font=("Arial", 12),
+        ).pack(side=tk.LEFT, padx=(10, 6), pady=8)
         tk.Label(
             chip,
             textvariable=variable,
             bg=self.control_bg,
             fg=self.text,
-            font=("Arial", 11),
-        ).pack(side=tk.LEFT, padx=(0, 12), pady=10)
+            font=("Arial", 10),
+        ).pack(side=tk.LEFT, padx=(0, 10), pady=8)
         return chip
 
     def _filtered_records(self) -> list[SensorMeasurement]:
