@@ -45,6 +45,147 @@ GERMAN_MONTHS = (
 )
 
 
+class DarkControlButton(tk.Frame):
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        command,
+        *,
+        width: int = 9,
+        padx: int = 12,
+        pady: int = 8,
+        font: tuple[str, int] | tuple[str, int, str] = ("Arial", 12),
+        colors: dict[str, str],
+    ) -> None:
+        super().__init__(
+            parent,
+            bg=colors["border"],
+            highlightthickness=0,
+            bd=0,
+            takefocus=True,
+            cursor="hand2",
+        )
+        self.command = command
+        self.colors = colors
+        self.selected = False
+        self.enabled = True
+        self.hovered = False
+        self.pressed = False
+
+        self.label = tk.Label(
+            self,
+            text=text,
+            width=width,
+            padx=padx,
+            pady=pady,
+            font=font,
+            bg=colors["inactive"],
+            fg=colors["text"],
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.label.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+
+        for widget in (self, self.label):
+            widget.bind("<Enter>", self._on_enter)
+            widget.bind("<Leave>", self._on_leave)
+            widget.bind("<ButtonPress-1>", self._on_press)
+            widget.bind("<ButtonRelease-1>", self._on_release)
+            widget.bind("<FocusIn>", self._on_focus_in)
+            widget.bind("<FocusOut>", self._on_focus_out)
+            widget.bind("<Key-space>", self._on_keyboard_activate)
+            widget.bind("<Key-Return>", self._on_keyboard_activate)
+
+        self._apply_colors()
+
+    def set_selected(self, selected: bool) -> None:
+        self.selected = selected
+        self._apply_colors()
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+        self.hovered = False
+        self.pressed = False
+        self.configure(cursor="hand2" if enabled else "arrow")
+        self.label.configure(cursor="hand2" if enabled else "arrow")
+        self._apply_colors()
+
+    def _on_enter(self, _event: tk.Event) -> None:
+        if not self.enabled:
+            return
+        self.hovered = True
+        self._apply_colors()
+
+    def _on_leave(self, _event: tk.Event) -> None:
+        self.hovered = False
+        self.pressed = False
+        self._apply_colors()
+
+    def _on_press(self, _event: tk.Event) -> None:
+        if not self.enabled:
+            return
+        self.focus_set()
+        self.pressed = True
+        self._apply_colors()
+
+    def _on_release(self, event: tk.Event) -> None:
+        if not self.enabled:
+            return
+        should_run = self.pressed and self._contains_pointer(event.x_root, event.y_root)
+        self.pressed = False
+        self._apply_colors()
+        if should_run and self.command is not None:
+            self.command()
+
+    def _on_focus_in(self, _event: tk.Event) -> None:
+        self._apply_colors()
+
+    def _on_focus_out(self, _event: tk.Event) -> None:
+        self._apply_colors()
+
+    def _on_keyboard_activate(self, _event: tk.Event) -> str:
+        if self.enabled and self.command is not None:
+            self.command()
+        return "break"
+
+    def _contains_pointer(self, x_root: int, y_root: int) -> bool:
+        left = self.winfo_rootx()
+        top = self.winfo_rooty()
+        right = left + self.winfo_width()
+        bottom = top + self.winfo_height()
+        return left <= x_root <= right and top <= y_root <= bottom
+
+    def _apply_colors(self) -> None:
+        if not self.enabled:
+            bg = self.colors["disabled"]
+            fg = self.colors["disabled_text"]
+            border = self.colors["border"]
+        elif self.pressed:
+            bg = self.colors["pressed_selected"] if self.selected else self.colors["pressed"]
+            fg = self.colors["selected_text"] if self.selected else self.colors["text"]
+            border = self.colors["active"] if self.selected else self.colors["hover"]
+        elif self.selected:
+            bg = self.colors["active"]
+            fg = self.colors["selected_text"]
+            border = self.colors["active"]
+        elif self.hovered:
+            bg = self.colors["hover"]
+            fg = self.colors["text"]
+            border = self.colors["hover_border"]
+        else:
+            bg = self.colors["inactive"]
+            fg = self.colors["text"]
+            border = self.colors["border"]
+
+        if self == self.focus_get() or self.label == self.focus_get():
+            border = self.colors["active"]
+
+        self.configure(bg=border)
+        self.label.configure(bg=bg, fg=fg)
+
+
 class SensorDataViewerApp:
     def __init__(self, initial_path: Path | None = None) -> None:
         self.root = tk.Tk()
@@ -56,16 +197,30 @@ class SensorDataViewerApp:
         self.panel_bg = "#111a24"
         self.panel_border = "#243244"
         self.control_bg = "#0f1722"
-        self.button_bg = "#121c28"
-        self.button_active = "#1976f3"
-        self.button_hover = "#1d2a3a"
-        self.button_pressed = "#145fc4"
-        self.button_disabled = "#0d1520"
-        self.disabled_text = "#7b8797"
+        self.button_bg = "#18212c"
+        self.button_active = "#1f7aff"
+        self.button_hover = "#222c3a"
+        self.button_pressed = "#101923"
+        self.button_pressed_active = "#1769d9"
+        self.button_disabled = "#111827"
+        self.disabled_text = "#6b7280"
         self.text = "#eef2f7"
         self.muted = "#a8b2c1"
         self.temperature_color = "#f59e0b"
         self.humidity_color = "#2489ff"
+        self.button_colors = {
+            "active": self.button_active,
+            "inactive": self.button_bg,
+            "hover": self.button_hover,
+            "pressed": self.button_pressed,
+            "pressed_selected": self.button_pressed_active,
+            "disabled": self.button_disabled,
+            "text": "#f3f4f6",
+            "selected_text": "#ffffff",
+            "disabled_text": self.disabled_text,
+            "border": self.panel_border,
+            "hover_border": "#334155",
+        }
 
         self.current_file: Path | None = None
         self.current_result: ParseResult | None = None
@@ -79,7 +234,7 @@ class SensorDataViewerApp:
         self.time_range_chip_var = tk.StringVar(value="Keine Daten")
         self.temperature_chip_var = tk.StringVar(value="Temp Keine Daten")
         self.humidity_chip_var = tk.StringVar(value="Feuchte Keine Daten")
-        self.mode_buttons: dict[TimeMode, tk.Button] = {}
+        self.mode_buttons: dict[TimeMode, DarkControlButton] = {}
         self.chip_widgets: list[tk.Frame] = []
         self._control_layout: str | None = None
 
@@ -106,67 +261,6 @@ class SensorDataViewerApp:
         style.configure("TopBar.TFrame", background=self.bg)
         style.configure("Plot.TFrame", background=self.bg)
         style.configure(
-            "TButton",
-            background=self.button_bg,
-            foreground=self.text,
-            bordercolor=self.panel_border,
-            lightcolor=self.button_bg,
-            darkcolor=self.button_bg,
-            focuscolor=self.panel_border,
-            borderwidth=1,
-            focusthickness=0,
-            padding=(14, 8),
-        )
-        button_state_map = {
-            "background": [
-                ("disabled", self.button_disabled),
-                ("selected", self.button_active),
-                ("pressed", self.button_pressed),
-                ("active", self.button_hover),
-                ("focus", self.button_bg),
-                ("!disabled", self.button_bg),
-            ],
-            "foreground": [
-                ("disabled", self.disabled_text),
-                ("selected", "#ffffff"),
-                ("pressed", "#ffffff"),
-                ("active", "#ffffff"),
-                ("focus", self.text),
-                ("!disabled", self.text),
-            ],
-            "bordercolor": [
-                ("disabled", "#1a2432"),
-                ("selected", self.button_active),
-                ("focus", self.button_active),
-                ("active", "#314258"),
-                ("!disabled", self.panel_border),
-            ],
-            "lightcolor": [
-                ("pressed", self.button_pressed),
-                ("active", self.button_hover),
-                ("!disabled", self.button_bg),
-            ],
-            "darkcolor": [
-                ("pressed", self.button_pressed),
-                ("active", self.button_hover),
-                ("!disabled", self.button_bg),
-            ],
-        }
-        style.map("TButton", **button_state_map)
-        style.configure(
-            "Dark.TButton",
-            background=self.button_bg,
-            foreground=self.text,
-            bordercolor=self.panel_border,
-            lightcolor=self.button_bg,
-            darkcolor=self.button_bg,
-            focuscolor=self.panel_border,
-            borderwidth=1,
-            focusthickness=0,
-            padding=(14, 8),
-        )
-        style.map("Dark.TButton", **button_state_map)
-        style.configure(
             "Status.TLabel",
             background=self.panel_bg,
             foreground=self.muted,
@@ -177,11 +271,15 @@ class SensorDataViewerApp:
         self.top_bar = ttk.Frame(self.root, style="TopBar.TFrame")
         self.top_bar.pack(side=tk.TOP, fill=tk.X, padx=18, pady=(14, 8))
 
-        open_button = ttk.Button(
+        open_button = DarkControlButton(
             self.top_bar,
             text="CSV öffnen",
             command=self._choose_csv,
-            style="Dark.TButton",
+            width=11,
+            padx=10,
+            pady=8,
+            font=("Arial", 12),
+            colors=self.button_colors,
         )
         open_button.pack(side=tk.LEFT)
 
@@ -240,30 +338,19 @@ class SensorDataViewerApp:
         )
         segment_frame.pack(anchor="w")
 
-        for mode, label in TIME_MODES:
-            button = tk.Button(
+        for column, (mode, label) in enumerate(TIME_MODES):
+            segment_frame.columnconfigure(column, weight=1, uniform="time_segments")
+            button = DarkControlButton(
                 segment_frame,
                 text=label,
                 command=lambda selected_mode=mode: self.set_time_mode(selected_mode),
-                bg=self.button_bg,
-                fg=self.text,
-                activebackground=self.button_hover,
-                activeforeground=self.text,
-                disabledforeground=self.disabled_text,
-                relief=tk.FLAT,
-                borderwidth=0,
-                highlightthickness=1,
-                highlightbackground=self.panel_border,
-                highlightcolor=self.button_active,
-                padx=16,
+                width=7,
+                padx=8,
                 pady=9,
                 font=("Arial", 12),
-                cursor="hand2",
-                takefocus=True,
-                default=tk.DISABLED,
-                overrelief=tk.FLAT,
+                colors=self.button_colors,
             )
-            button.pack(side=tk.LEFT)
+            button.grid(row=0, column=column, sticky="nsew")
             self.mode_buttons[mode] = button
 
         self.center_frame = tk.Frame(self.time_control_frame, bg=self.panel_bg)
@@ -571,61 +658,23 @@ class SensorDataViewerApp:
 
     def _style_mode_buttons(self) -> None:
         for mode, button in self.mode_buttons.items():
-            is_active = mode == self.time_mode
-            background = self.button_active if is_active else self.button_bg
-            hover = self.button_active if is_active else self.button_hover
-            button.configure(
-                bg=background,
-                fg="#ffffff" if is_active else self.text,
-                activebackground=hover,
-                activeforeground="#ffffff" if is_active else self.text,
-                disabledforeground=self.disabled_text,
-                highlightbackground=self.button_active if is_active else self.panel_border,
-                highlightcolor=self.button_active,
-                default=tk.DISABLED,
-                relief=tk.FLAT,
-                overrelief=tk.FLAT,
-            )
+            button.set_selected(mode == self.time_mode)
 
     def _update_navigation_state(self) -> None:
-        state = tk.DISABLED if self.time_mode == "all" or self.selected_date is None else tk.NORMAL
+        enabled = not (self.time_mode == "all" or self.selected_date is None)
         for button in (self.prev_button, self.next_button):
-            enabled = state == tk.NORMAL
-            button.configure(
-                state=state,
-                bg=self.button_bg if enabled else self.button_disabled,
-                fg=self.text if enabled else self.disabled_text,
-                activebackground=self.button_hover if enabled else self.button_disabled,
-                activeforeground="#ffffff" if enabled else self.disabled_text,
-                disabledforeground=self.disabled_text,
-                highlightbackground=self.panel_border,
-                highlightcolor=self.button_active,
-                relief=tk.FLAT,
-                overrelief=tk.FLAT,
-            )
+            button.set_enabled(enabled)
 
-    def _create_roundish_button(self, parent: tk.Widget, text: str, command) -> tk.Button:
-        return tk.Button(
+    def _create_roundish_button(self, parent: tk.Widget, text: str, command) -> DarkControlButton:
+        return DarkControlButton(
             parent,
             text=text,
             command=command,
-            bg=self.button_bg,
-            fg=self.text,
-            activebackground=self.button_hover,
-            activeforeground="#ffffff",
-            disabledforeground=self.disabled_text,
-            relief=tk.FLAT,
-            borderwidth=0,
-            highlightthickness=1,
-            highlightbackground=self.panel_border,
-            highlightcolor=self.button_active,
-            padx=13,
+            width=3,
+            padx=9,
             pady=8,
             font=("Arial", 17),
-            cursor="hand2",
-            takefocus=True,
-            default=tk.DISABLED,
-            overrelief=tk.FLAT,
+            colors=self.button_colors,
         )
 
     def _create_chip(self, parent: tk.Widget, icon: str, variable: tk.StringVar) -> tk.Frame:
