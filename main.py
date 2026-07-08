@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 from pathlib import Path
+import sys
 from typing import Iterable
 
 from sensor_data import load_sensor_csv
@@ -12,11 +13,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="CSV-Dateien aus Sensor-Exporten einlesen und normalisieren."
     )
-    parser.add_argument("csv_path", type=Path, help="Pfad zur Sensor-CSV-Datei")
+    parser.add_argument(
+        "csv_path",
+        nargs="?",
+        type=Path,
+        default=Path.cwd(),
+        help="Pfad zur Sensor-CSV-Datei oder zu einem Ordner mit CSV-Dateien",
+    )
     args = parser.parse_args()
+    csv_path = _resolve_csv_path(args.csv_path)
+
+    if csv_path is None:
+        print("no data found")
+        _wait_for_any_key()
+        return 0
 
     try:
-        result = load_sensor_csv(args.csv_path)
+        result = load_sensor_csv(csv_path)
     except Exception as exc:
         print(f"Fehler: {exc}")
         return 1
@@ -70,6 +83,60 @@ def _format_min_max(values: Iterable[float], unit: str) -> str:
     if not values:
         return "-"
     return f"{min(values):.2f} {unit} / {max(values):.2f} {unit}"
+
+
+def _resolve_csv_path(path: Path) -> Path | None:
+    path = path.expanduser()
+
+    if path.is_file():
+        return path
+
+    if not path.exists():
+        return None
+
+    if not path.is_dir():
+        return None
+
+    csv_files = sorted(
+        candidate
+        for candidate in path.iterdir()
+        if candidate.is_file() and candidate.suffix.lower() == ".csv"
+    )
+    if not csv_files:
+        return None
+    return csv_files[0]
+
+
+def _wait_for_any_key() -> None:
+    print("Press any key to exit...")
+
+    if not sys.stdin.isatty():
+        return
+
+    if sys.platform.startswith("win"):
+        import msvcrt
+
+        msvcrt.getch()
+        return
+
+    try:
+        import termios
+        import tty
+
+        fd = sys.stdin.fileno()
+        old_settings = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd)
+            sys.stdin.read(1)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+    except (EOFError, OSError):
+        return
+    except Exception:
+        try:
+            input()
+        except EOFError:
+            return
 
 
 if __name__ == "__main__":
