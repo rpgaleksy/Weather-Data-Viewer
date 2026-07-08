@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from calendar import monthrange
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
 
 TimeMode = str
 DataMode = str
+DisplayMode = str
 
 TIME_MODES: tuple[tuple[TimeMode, str], ...] = (
     ("day", "Tag"),
@@ -33,6 +35,12 @@ DATA_MODES: tuple[tuple[DataMode, str], ...] = (
     ("temperature", "Temperatur"),
     ("humidity", "Feuchtigkeit"),
     ("both", "Beide"),
+)
+
+DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
+    ("detailed", "Detailliert"),
+    ("minmax", "Min/Max"),
+    ("average", "Durchschnitt"),
 )
 
 GERMAN_MONTHS = (
@@ -193,6 +201,111 @@ class DarkControlButton(tk.Frame):
         self.label.configure(bg=bg, fg=fg)
 
 
+class DarkDropdown(tk.Frame):
+    def __init__(
+        self,
+        parent: tk.Widget,
+        options: tuple[tuple[str, str], ...],
+        selected: str,
+        command,
+        *,
+        colors: dict[str, str],
+        width: int = 13,
+    ) -> None:
+        super().__init__(parent, bg=colors["border"], highlightthickness=0, bd=0, cursor="hand2")
+        self.options = options
+        self.selected = selected
+        self.command = command
+        self.colors = colors
+        self.popup: tk.Toplevel | None = None
+
+        self.label = tk.Label(
+            self,
+            text=self._label_for(selected),
+            width=width,
+            padx=10,
+            pady=9,
+            bg=colors["inactive"],
+            fg=colors["text"],
+            font=("Arial", 12),
+            cursor="hand2",
+        )
+        self.label.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(1, 0), pady=1)
+
+        self.chevron = tk.Label(
+            self,
+            text="⌄",
+            width=2,
+            padx=4,
+            pady=9,
+            bg=colors["inactive"],
+            fg=colors["text"],
+            font=("Arial", 12),
+            cursor="hand2",
+        )
+        self.chevron.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 1), pady=1)
+
+        for widget in (self, self.label, self.chevron):
+            widget.bind("<ButtonRelease-1>", self._toggle_popup)
+            widget.bind("<Enter>", lambda _event: self._set_bg(colors["hover"]))
+            widget.bind("<Leave>", lambda _event: self._set_bg(colors["inactive"]))
+
+    def set_selected(self, selected: str) -> None:
+        self.selected = selected
+        self.label.configure(text=self._label_for(selected))
+
+    def _toggle_popup(self, _event: tk.Event | None = None) -> None:
+        if self.popup is not None and self.popup.winfo_exists():
+            self.popup.destroy()
+            self.popup = None
+            return
+
+        self.popup = tk.Toplevel(self)
+        self.popup.overrideredirect(True)
+        self.popup.configure(bg=self.colors["border"])
+        self.popup.geometry(f"+{self.winfo_rootx()}+{self.winfo_rooty() + self.winfo_height() + 4}")
+        self.popup.bind("<FocusOut>", lambda _event: self._close_popup())
+
+        for value, label in self.options:
+            item = tk.Label(
+                self.popup,
+                text=label,
+                anchor=tk.W,
+                width=max(13, len(label) + 2),
+                padx=12,
+                pady=8,
+                bg=self.colors["active"] if value == self.selected else self.colors["inactive"],
+                fg=self.colors["selected_text"] if value == self.selected else self.colors["text"],
+                font=("Arial", 12),
+                cursor="hand2",
+            )
+            item.pack(fill=tk.X, padx=1, pady=(1, 0))
+            item.bind("<Enter>", lambda _event, widget=item: widget.configure(bg=self.colors["hover"]))
+            item.bind("<Leave>", lambda _event, widget=item, item_value=value: widget.configure(
+                bg=self.colors["active"] if item_value == self.selected else self.colors["inactive"]
+            ))
+            item.bind("<ButtonRelease-1>", lambda _event, item_value=value: self._select(item_value))
+
+        self.popup.focus_force()
+
+    def _select(self, value: str) -> None:
+        self.set_selected(value)
+        self._close_popup()
+        self.command(value)
+
+    def _close_popup(self) -> None:
+        if self.popup is not None and self.popup.winfo_exists():
+            self.popup.destroy()
+        self.popup = None
+
+    def _set_bg(self, color: str) -> None:
+        self.label.configure(bg=color)
+        self.chevron.configure(bg=color)
+
+    def _label_for(self, selected: str) -> str:
+        return next((label for value, label in self.options if value == selected), selected)
+
+
 class SensorDataViewerApp:
     def __init__(self, initial_path: Path | None = None) -> None:
         self.root = tk.Tk()
@@ -236,6 +349,7 @@ class SensorDataViewerApp:
         self.selected_date: date | None = None
         self.time_mode: TimeMode = "all"
         self.data_mode: DataMode = "both"
+        self.display_mode: DisplayMode = "detailed"
 
         self.status_var = tk.StringVar(value="Keine Datei geladen")
         self.window_label_var = tk.StringVar(value="Alle")
@@ -251,6 +365,7 @@ class SensorDataViewerApp:
             "humidity_max": tk.StringVar(value="auto"),
         }
         self.axis_limit_entries: dict[str, tk.Entry] = {}
+        self.display_dropdown: DarkDropdown | None = None
         self.chip_widgets: list[tk.Frame] = []
         self._control_layout: str | None = None
         self._bottom_layout: str | None = None
@@ -434,8 +549,18 @@ class SensorDataViewerApp:
             button.grid(row=0, column=column, sticky="nsew")
             self.data_mode_buttons[mode] = button
 
+        self.display_dropdown = DarkDropdown(
+            self.bottom_control_frame,
+            DISPLAY_MODES,
+            self.display_mode,
+            self.set_display_mode,
+            colors=self.button_colors,
+            width=13,
+        )
+        self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
+
         self.axis_controls_frame = tk.Frame(self.bottom_control_frame, bg=self.panel_bg)
-        self.axis_controls_frame.grid(row=0, column=1, sticky="e", padx=18, pady=16)
+        self.axis_controls_frame.grid(row=0, column=2, sticky="e", padx=18, pady=16)
 
         axis_controls = (
             ("Temp min", "temp_min"),
@@ -528,18 +653,24 @@ class SensorDataViewerApp:
 
         self.data_mode_frame.grid_forget()
         self.axis_controls_frame.grid_forget()
-        for column in range(2):
+        if self.display_dropdown is not None:
+            self.display_dropdown.grid_forget()
+        for column in range(3):
             self.bottom_control_frame.columnconfigure(column, weight=0)
 
         if layout == "wide":
-            self.bottom_control_frame.columnconfigure(1, weight=1)
+            self.bottom_control_frame.columnconfigure(2, weight=1)
             self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=18, pady=16)
-            self.axis_controls_frame.grid(row=0, column=1, sticky="e", padx=18, pady=16)
+            if self.display_dropdown is not None:
+                self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
+            self.axis_controls_frame.grid(row=0, column=2, sticky="e", padx=18, pady=16)
             self._layout_axis_controls(compact=False)
         else:
             self.bottom_control_frame.columnconfigure(0, weight=1)
             self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
-            self.axis_controls_frame.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 14))
+            if self.display_dropdown is not None:
+                self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 16), pady=(14, 8))
+            self.axis_controls_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
             self._layout_axis_controls(compact=True)
 
     def _layout_axis_controls(self, compact: bool) -> None:
@@ -584,6 +715,12 @@ class SensorDataViewerApp:
     def set_data_mode(self, mode: DataMode) -> None:
         self.data_mode = mode
         self._style_data_mode_buttons()
+        self.update_plot()
+
+    def set_display_mode(self, mode: DisplayMode) -> None:
+        self.display_mode = mode
+        if self.display_dropdown is not None:
+            self.display_dropdown.set_selected(mode)
         self.update_plot()
 
     def _on_axis_limit_changed(self, _event: tk.Event | None = None) -> None:
@@ -700,44 +837,16 @@ class SensorDataViewerApp:
         self._style_axes()
         self._configure_value_axes()
 
-        timestamps = [record.timestamp for record in records]
-        temperatures = [
-            record.temperature_c if record.temperature_c is not None else float("nan")
-            for record in records
-        ]
-        humidities = [
-            record.humidity_percent if record.humidity_percent is not None else float("nan")
-            for record in records
-        ]
-
-        if timestamps:
-            if self.data_mode in {"temperature", "both"}:
-                self.axis_temperature.plot(
-                    timestamps,
-                    temperatures,
-                    color=self.temperature_color,
-                    linewidth=1.4,
-                    marker=".",
-                    markersize=3,
-                )
-
-            if self.data_mode in {"humidity", "both"}:
-                self.axis_humidity.plot(
-                    timestamps,
-                    humidities,
-                    color=self.humidity_color,
-                    linewidth=1.4,
-                    marker=".",
-                    markersize=3,
-                )
+        if records:
+            if self.display_mode == "minmax":
+                self._plot_minmax(records)
+            elif self.display_mode == "average":
+                self._plot_average(records)
+            else:
+                self._plot_detailed(records)
 
             self._apply_axis_limits()
-
-            start, end = self.get_current_time_window()
-            if start is not None and end is not None:
-                self.axis_temperature.set_xlim(start, end)
-            elif min(timestamps) != max(timestamps):
-                self.axis_temperature.set_xlim(min(timestamps), max(timestamps))
+            self._apply_x_limits(records)
         else:
             self.axis_temperature.text(
                 0.5,
@@ -751,6 +860,145 @@ class SensorDataViewerApp:
             )
 
         self.canvas.draw_idle()
+
+    def _plot_detailed(self, records: list[SensorMeasurement]) -> None:
+        timestamps = [record.timestamp for record in records]
+        temperatures = [
+            record.temperature_c if record.temperature_c is not None else float("nan")
+            for record in records
+        ]
+        humidities = [
+            record.humidity_percent if record.humidity_percent is not None else float("nan")
+            for record in records
+        ]
+
+        if self.data_mode in {"temperature", "both"}:
+            self.axis_temperature.plot(
+                timestamps,
+                temperatures,
+                color=self.temperature_color,
+                linewidth=1.4,
+                marker=".",
+                markersize=3,
+            )
+
+        if self.data_mode in {"humidity", "both"}:
+            self.axis_humidity.plot(
+                timestamps,
+                humidities,
+                color=self.humidity_color,
+                linewidth=1.4,
+                marker=".",
+                markersize=3,
+            )
+
+    def _plot_minmax(self, records: list[SensorMeasurement]) -> None:
+        aggregates = self._daily_aggregates(records)
+        offset = timedelta(hours=4) if self.data_mode == "both" else timedelta(0)
+
+        if self.data_mode in {"temperature", "both"}:
+            points = [
+                (
+                    datetime.combine(item["date"], time(hour=12)) - offset,
+                    item["temperature_min"],
+                    item["temperature_max"],
+                )
+                for item in aggregates
+                if item["temperature_min"] is not None and item["temperature_max"] is not None
+            ]
+            self._plot_range_bars(self.axis_temperature, points, self.temperature_color)
+
+        if self.data_mode in {"humidity", "both"}:
+            points = [
+                (
+                    datetime.combine(item["date"], time(hour=12)) + offset,
+                    item["humidity_min"],
+                    item["humidity_max"],
+                )
+                for item in aggregates
+                if item["humidity_min"] is not None and item["humidity_max"] is not None
+            ]
+            self._plot_range_bars(self.axis_humidity, points, self.humidity_color)
+
+    def _plot_average(self, records: list[SensorMeasurement]) -> None:
+        aggregates = self._daily_aggregates(records)
+        dates = [datetime.combine(item["date"], time(hour=12)) for item in aggregates]
+
+        if self.data_mode in {"temperature", "both"}:
+            values = [item["temperature_mean"] for item in aggregates]
+            self.axis_temperature.plot(
+                dates,
+                values,
+                color=self.temperature_color,
+                linewidth=1.6,
+                marker=".",
+                markersize=4,
+            )
+
+        if self.data_mode in {"humidity", "both"}:
+            values = [item["humidity_mean"] for item in aggregates]
+            self.axis_humidity.plot(
+                dates,
+                values,
+                color=self.humidity_color,
+                linewidth=1.6,
+                marker=".",
+                markersize=4,
+            )
+
+    def _plot_range_bars(self, axis, points: list[tuple[datetime, float, float]], color: str) -> None:
+        if not points:
+            return
+
+        xs = [point[0] for point in points]
+        lows = [point[1] for point in points]
+        highs = [point[2] for point in points]
+        bars = axis.vlines(xs, lows, highs, colors=color, linewidth=5, alpha=0.95)
+        try:
+            bars.set_capstyle("round")
+        except AttributeError:
+            pass
+
+    def _daily_aggregates(self, records: list[SensorMeasurement]) -> list[dict[str, object]]:
+        grouped: dict[date, dict[str, list[float]]] = defaultdict(lambda: {
+            "temperature": [],
+            "humidity": [],
+        })
+
+        for record in records:
+            bucket = grouped[record.timestamp.date()]
+            if record.temperature_c is not None:
+                bucket["temperature"].append(record.temperature_c)
+            if record.humidity_percent is not None:
+                bucket["humidity"].append(record.humidity_percent)
+
+        aggregates: list[dict[str, object]] = []
+        for day in sorted(grouped):
+            temperatures = grouped[day]["temperature"]
+            humidities = grouped[day]["humidity"]
+            aggregates.append(
+                {
+                    "date": day,
+                    "temperature_min": min(temperatures) if temperatures else None,
+                    "temperature_max": max(temperatures) if temperatures else None,
+                    "temperature_mean": sum(temperatures) / len(temperatures) if temperatures else None,
+                    "humidity_min": min(humidities) if humidities else None,
+                    "humidity_max": max(humidities) if humidities else None,
+                    "humidity_mean": sum(humidities) / len(humidities) if humidities else None,
+                }
+            )
+        return aggregates
+
+    def _apply_x_limits(self, records: list[SensorMeasurement]) -> None:
+        start, end = self.get_current_time_window()
+        if start is not None and end is not None:
+            self.axis_temperature.set_xlim(start, end)
+            return
+
+        timestamps = [record.timestamp for record in records]
+        if min(timestamps) != max(timestamps):
+            padding = timedelta(hours=12) if self.display_mode != "detailed" else timedelta(0)
+            self.axis_temperature.set_xlim(min(timestamps) - padding, max(timestamps) + padding)
 
     def _reset_plot_axes(self) -> None:
         self.figure.clear()
@@ -786,8 +1034,10 @@ class SensorDataViewerApp:
         show_humidity = self.data_mode in {"humidity", "both"}
 
         self.axis_temperature.yaxis.set_visible(show_temperature)
-        self.axis_temperature.spines["left"].set_visible(show_temperature)
-        self.axis_temperature.spines["right"].set_visible(False)
+        self.axis_temperature.spines["left"].set_visible(True)
+        self.axis_temperature.spines["right"].set_visible(True)
+        self.axis_temperature.spines["top"].set_visible(True)
+        self.axis_temperature.spines["bottom"].set_visible(True)
         self.axis_temperature.set_ylabel(
             "Temperatur (°C)" if show_temperature else "",
             color=self.temperature_color,
@@ -805,7 +1055,6 @@ class SensorDataViewerApp:
 
         if self.data_mode == "humidity":
             self.axis_temperature.tick_params(axis="y", left=False, labelleft=False)
-            self.axis_temperature.spines["left"].set_visible(False)
         else:
             self.axis_temperature.tick_params(axis="y", left=True, labelleft=True)
 
