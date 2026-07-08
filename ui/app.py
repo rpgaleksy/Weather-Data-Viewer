@@ -13,7 +13,7 @@ os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "sensor_
 os.environ.setdefault("XDG_CACHE_HOME", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_cache"))
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter
+from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter, date2num
 from matplotlib.figure import Figure
 
 from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
@@ -22,6 +22,7 @@ from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
 TimeMode = str
 DataMode = str
 DisplayMode = str
+AggregationMode = str
 
 TIME_MODES: tuple[tuple[TimeMode, str], ...] = (
     ("day", "Tag"),
@@ -41,6 +42,14 @@ DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
     ("detailed", "Detailliert"),
     ("minmax", "Min/Max"),
     ("average", "Durchschnitt"),
+    ("median", "Median"),
+    ("avgmed", "AVG+MED"),
+)
+
+AGGREGATION_MODES: tuple[tuple[AggregationMode, str], ...] = (
+    ("day", "Tag"),
+    ("week", "Woche"),
+    ("month", "Monat"),
 )
 
 GERMAN_MONTHS = (
@@ -332,7 +341,9 @@ class SensorDataViewerApp:
         self.text = "#eef2f7"
         self.muted = "#a8b2c1"
         self.temperature_color = "#f59e0b"
+        self.temperature_median_color = "#fcd34d"
         self.humidity_color = "#2489ff"
+        self.humidity_median_color = "#67e8f9"
         self.button_colors = {
             "active": self.button_active,
             "inactive": self.button_bg,
@@ -355,6 +366,7 @@ class SensorDataViewerApp:
         self.time_mode: TimeMode = "all"
         self.data_mode: DataMode = "both"
         self.display_mode: DisplayMode = "detailed"
+        self.aggregation_mode: AggregationMode = "day"
 
         self.status_var = tk.StringVar(value="Keine Datei geladen")
         self.window_label_var = tk.StringVar(value="Alle")
@@ -371,6 +383,7 @@ class SensorDataViewerApp:
         }
         self.axis_limit_entries: dict[str, tk.Entry] = {}
         self.display_dropdown: DarkDropdown | None = None
+        self.aggregation_dropdown: DarkDropdown | None = None
         self.chip_widgets: list[tk.Frame] = []
         self._control_layout: str | None = None
         self._bottom_layout: str | None = None
@@ -564,8 +577,18 @@ class SensorDataViewerApp:
         )
         self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
 
+        self.aggregation_dropdown = DarkDropdown(
+            self.bottom_control_frame,
+            (("day", "Tag"),),
+            self.aggregation_mode,
+            self.set_aggregation_mode,
+            colors=self.button_colors,
+            width=9,
+        )
+        self.aggregation_dropdown.grid(row=0, column=2, sticky="w", padx=(0, 18), pady=16)
+
         self.axis_controls_frame = tk.Frame(self.bottom_control_frame, bg=self.panel_bg)
-        self.axis_controls_frame.grid(row=0, column=2, sticky="e", padx=18, pady=16)
+        self.axis_controls_frame.grid(row=0, column=3, sticky="e", padx=18, pady=16)
 
         axis_controls = (
             ("Temp min", "temp_min"),
@@ -606,7 +629,9 @@ class SensorDataViewerApp:
             self.axis_limit_entries[key] = entry
 
         self._style_data_mode_buttons()
+        self._sync_aggregation_mode_availability()
         self.bottom_control_frame.bind("<Configure>", self._update_bottom_control_layout)
+        self._update_bottom_control_layout()
 
     def _update_time_control_layout(self, event: tk.Event | None = None) -> None:
         width = event.width if event is not None else self.time_control_frame.winfo_width()
@@ -660,22 +685,31 @@ class SensorDataViewerApp:
         self.axis_controls_frame.grid_forget()
         if self.display_dropdown is not None:
             self.display_dropdown.grid_forget()
-        for column in range(3):
+        if self.aggregation_dropdown is not None:
+            self.aggregation_dropdown.grid_forget()
+        for column in range(4):
             self.bottom_control_frame.columnconfigure(column, weight=0)
 
         if layout == "wide":
-            self.bottom_control_frame.columnconfigure(2, weight=1)
+            self.bottom_control_frame.columnconfigure(3, weight=1)
             self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=18, pady=16)
             if self.display_dropdown is not None:
                 self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
-            self.axis_controls_frame.grid(row=0, column=2, sticky="e", padx=18, pady=16)
+            if self._should_show_aggregation_dropdown() and self.aggregation_dropdown is not None:
+                self.aggregation_dropdown.grid(row=0, column=2, sticky="w", padx=(0, 18), pady=16)
+            self.axis_controls_frame.grid(row=0, column=3, sticky="e", padx=18, pady=16)
             self._layout_axis_controls(compact=False)
         else:
             self.bottom_control_frame.columnconfigure(0, weight=1)
             self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
             if self.display_dropdown is not None:
                 self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 16), pady=(14, 8))
-            self.axis_controls_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
+            if self._should_show_aggregation_dropdown() and self.aggregation_dropdown is not None:
+                self.aggregation_dropdown.grid(row=1, column=0, sticky="w", padx=16, pady=(0, 8))
+                axis_row = 2
+            else:
+                axis_row = 1
+            self.axis_controls_frame.grid(row=axis_row, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
             self._layout_axis_controls(compact=True)
 
     def _layout_axis_controls(self, compact: bool) -> None:
@@ -714,6 +748,9 @@ class SensorDataViewerApp:
     def set_time_mode(self, mode: TimeMode) -> None:
         self.time_mode = mode
         self._sync_display_mode_availability()
+        self._sync_aggregation_mode_availability()
+        self._bottom_layout = None
+        self._update_bottom_control_layout()
         self.update_time_display()
         self.update_info_chips()
         self.update_plot()
@@ -729,6 +766,17 @@ class SensorDataViewerApp:
         self.display_mode = mode
         if self.display_dropdown is not None:
             self.display_dropdown.set_selected(mode)
+        self._sync_aggregation_mode_availability()
+        self._bottom_layout = None
+        self._update_bottom_control_layout()
+        self.update_plot()
+
+    def set_aggregation_mode(self, mode: AggregationMode) -> None:
+        if mode not in {value for value, _label in self._available_aggregation_modes()}:
+            return
+        self.aggregation_mode = mode
+        if self.aggregation_dropdown is not None:
+            self.aggregation_dropdown.set_selected(mode)
         self.update_plot()
 
     def _on_axis_limit_changed(self, _event: tk.Event | None = None) -> None:
@@ -774,6 +822,7 @@ class SensorDataViewerApp:
 
     def update_time_display(self) -> None:
         self._sync_display_mode_availability()
+        self._sync_aggregation_mode_availability()
         self._style_mode_buttons()
         self._update_navigation_state()
 
@@ -851,6 +900,10 @@ class SensorDataViewerApp:
                 self._plot_minmax(records)
             elif self.display_mode == "average":
                 self._plot_average(records)
+            elif self.display_mode == "median":
+                self._plot_median(records)
+            elif self.display_mode == "avgmed":
+                self._plot_average_and_median(records)
             else:
                 self._plot_detailed(records)
 
@@ -904,32 +957,31 @@ class SensorDataViewerApp:
 
     def _plot_minmax(self, records: list[SensorMeasurement]) -> None:
         aggregates = self._aggregates_for_current_mode(records)
-        temperature_offset = -timedelta(hours=2)
-        humidity_offset = timedelta(hours=2)
+        geometry = self._range_bar_geometry(aggregates)
 
         if self.data_mode in {"temperature", "both"}:
             points = [
                 (
-                    item["position"] + temperature_offset,
+                    item["position"] + geometry["temperature_offset"],
                     item["temperature_min"],
                     item["temperature_max"],
                 )
                 for item in aggregates
                 if item["temperature_min"] is not None and item["temperature_max"] is not None
             ]
-            self._plot_range_bars(self.axis_temperature, points, self.temperature_color)
+            self._plot_range_bars(self.axis_temperature, points, self.temperature_color, geometry["bar_width_days"])
 
         if self.data_mode in {"humidity", "both"}:
             points = [
                 (
-                    item["position"] + humidity_offset,
+                    item["position"] + geometry["humidity_offset"],
                     item["humidity_min"],
                     item["humidity_max"],
                 )
                 for item in aggregates
                 if item["humidity_min"] is not None and item["humidity_max"] is not None
             ]
-            self._plot_range_bars(self.axis_humidity, points, self.humidity_color)
+            self._plot_range_bars(self.axis_humidity, points, self.humidity_color, geometry["bar_width_days"])
 
     def _plot_average(self, records: list[SensorMeasurement]) -> None:
         aggregates = self._aggregates_for_current_mode(records)
@@ -957,18 +1009,97 @@ class SensorDataViewerApp:
                 markersize=4,
             )
 
-    def _plot_range_bars(self, axis, points: list[tuple[datetime, float, float]], color: str) -> None:
+    def _plot_median(self, records: list[SensorMeasurement]) -> None:
+        aggregates = self._aggregates_for_current_mode(records)
+        dates = [item["position"] for item in aggregates]
+
+        if self.data_mode in {"temperature", "both"}:
+            values = [item["temperature_median"] for item in aggregates]
+            self.axis_temperature.plot(
+                dates,
+                values,
+                color=self.temperature_median_color,
+                linewidth=1.6,
+                marker=".",
+                markersize=4,
+            )
+
+        if self.data_mode in {"humidity", "both"}:
+            values = [item["humidity_median"] for item in aggregates]
+            self.axis_humidity.plot(
+                dates,
+                values,
+                color=self.humidity_median_color,
+                linewidth=1.6,
+                marker=".",
+                markersize=4,
+            )
+
+    def _plot_average_and_median(self, records: list[SensorMeasurement]) -> None:
+        aggregates = self._aggregates_for_current_mode(records)
+        dates = [item["position"] for item in aggregates]
+
+        if self.data_mode in {"temperature", "both"}:
+            self.axis_temperature.plot(
+                dates,
+                [item["temperature_mean"] for item in aggregates],
+                color=self.temperature_color,
+                linewidth=1.6,
+                marker=".",
+                markersize=4,
+            )
+            self.axis_temperature.plot(
+                dates,
+                [item["temperature_median"] for item in aggregates],
+                color=self.temperature_median_color,
+                linewidth=1.4,
+                marker=".",
+                markersize=4,
+                linestyle="--",
+            )
+
+        if self.data_mode in {"humidity", "both"}:
+            self.axis_humidity.plot(
+                dates,
+                [item["humidity_mean"] for item in aggregates],
+                color=self.humidity_color,
+                linewidth=1.6,
+                marker=".",
+                markersize=4,
+            )
+            self.axis_humidity.plot(
+                dates,
+                [item["humidity_median"] for item in aggregates],
+                color=self.humidity_median_color,
+                linewidth=1.4,
+                marker=".",
+                markersize=4,
+                linestyle="--",
+            )
+
+    def _plot_range_bars(
+        self,
+        axis,
+        points: list[tuple[datetime, float, float]],
+        color: str,
+        width_days: float,
+    ) -> None:
         if not points:
             return
 
-        xs = [point[0] for point in points]
+        xs = [date2num(point[0]) for point in points]
         lows = [point[1] for point in points]
-        highs = [point[2] for point in points]
-        bars = axis.vlines(xs, lows, highs, colors=color, linewidth=5, alpha=0.95)
-        try:
-            bars.set_capstyle("round")
-        except AttributeError:
-            pass
+        heights = [point[2] - point[1] for point in points]
+        axis.bar(
+            xs,
+            heights,
+            bottom=lows,
+            width=width_days,
+            align="center",
+            color=color,
+            alpha=0.95,
+            linewidth=0,
+        )
 
     def _aggregates_for_current_mode(self, records: list[SensorMeasurement]) -> list[dict[str, object]]:
         grouped: dict[date, dict[str, list[float]]] = defaultdict(lambda: {
@@ -995,22 +1126,66 @@ class SensorDataViewerApp:
                     "temperature_min": min(temperatures) if temperatures else None,
                     "temperature_max": max(temperatures) if temperatures else None,
                     "temperature_mean": sum(temperatures) / len(temperatures) if temperatures else None,
+                    "temperature_median": self._median(temperatures),
                     "humidity_min": min(humidities) if humidities else None,
                     "humidity_max": max(humidities) if humidities else None,
                     "humidity_mean": sum(humidities) / len(humidities) if humidities else None,
+                    "humidity_median": self._median(humidities),
                 }
             )
         return aggregates
 
+    def _median(self, values: list[float]) -> float | None:
+        if not values:
+            return None
+        sorted_values = sorted(values)
+        middle = len(sorted_values) // 2
+        if len(sorted_values) % 2:
+            return sorted_values[middle]
+        return (sorted_values[middle - 1] + sorted_values[middle]) / 2
+
+    def _range_bar_geometry(self, aggregates: list[dict[str, object]]) -> dict[str, object]:
+        bucket_days = self._bucket_width_days(aggregates)
+        combined_width = bucket_days * 0.5
+        bar_width = combined_width / 2
+        offset = timedelta(days=bar_width / 2)
+        return {
+            "bar_width_days": bar_width * 0.96,
+            "temperature_offset": -offset,
+            "humidity_offset": offset,
+        }
+
+    def _bucket_width_days(self, aggregates: list[dict[str, object]]) -> float:
+        positions = [item["position"] for item in aggregates]
+        if len(positions) > 1:
+            distances = [
+                date2num(positions[index + 1]) - date2num(positions[index])
+                for index in range(len(positions) - 1)
+            ]
+            distances = [distance for distance in distances if distance > 0]
+            if distances:
+                return min(distances)
+
+        if self.aggregation_mode == "week":
+            return 7.0
+        if self.aggregation_mode == "month":
+            return 30.0
+        return 1.0
+
     def _aggregation_bucket(self, timestamp: datetime) -> date:
         day = timestamp.date()
-        if self.time_mode == "year":
+        if self.aggregation_mode == "week":
             return day - timedelta(days=day.weekday())
+        if self.aggregation_mode == "month":
+            return day.replace(day=1)
         return day
 
     def _aggregation_position(self, bucket: date) -> datetime:
-        if self.time_mode == "year":
+        if self.aggregation_mode == "week":
             return datetime.combine(bucket + timedelta(days=3), time(hour=12))
+        if self.aggregation_mode == "month":
+            last_day = monthrange(bucket.year, bucket.month)[1]
+            return datetime.combine(bucket.replace(day=min(15, last_day)), time(hour=12))
         return datetime.combine(bucket, time(hour=12))
 
     def _apply_x_limits(self, records: list[SensorMeasurement]) -> None:
@@ -1025,8 +1200,12 @@ class SensorDataViewerApp:
             self.axis_temperature.set_xlim(min(timestamps) - padding, max(timestamps) + padding)
 
     def _configure_x_axis_for_display(self) -> None:
-        if self.time_mode == "year" and self.display_mode in {"minmax", "average"}:
+        if self.display_mode == "detailed":
+            return
+        if self.aggregation_mode == "week":
             self.axis_temperature.xaxis.set_major_formatter(DateFormatter("KW %V"))
+        elif self.aggregation_mode == "month":
+            self.axis_temperature.xaxis.set_major_formatter(DateFormatter("%b %Y"))
 
     def _reset_plot_axes(self) -> None:
         self.figure.clear()
@@ -1222,8 +1401,38 @@ class SensorDataViewerApp:
             return (
                 ("minmax", "Min/Max"),
                 ("average", "Durchschnitt"),
+                ("median", "Median"),
+                ("avgmed", "AVG+MED"),
             )
         return DISPLAY_MODES
+
+    def _sync_aggregation_mode_availability(self) -> None:
+        available = self._available_aggregation_modes()
+        available_values = {value for value, _label in available}
+
+        if self.aggregation_mode not in available_values:
+            self.aggregation_mode = available[0][0]
+
+        if self.aggregation_dropdown is not None:
+            self.aggregation_dropdown.set_options(available, self.aggregation_mode)
+
+    def _available_aggregation_modes(self) -> tuple[tuple[AggregationMode, str], ...]:
+        if self.time_mode == "month":
+            return (
+                ("day", "Tag"),
+                ("week", "Woche"),
+            )
+        if self.time_mode == "year":
+            return (
+                ("week", "Woche"),
+                ("month", "Monat"),
+            )
+        if self.time_mode == "all":
+            return AGGREGATION_MODES
+        return (("day", "Tag"),)
+
+    def _should_show_aggregation_dropdown(self) -> bool:
+        return self.display_mode != "detailed" and len(self._available_aggregation_modes()) > 1
 
     def _update_navigation_state(self) -> None:
         enabled = not (self.time_mode == "all" or self.selected_date is None)
