@@ -13,7 +13,7 @@ os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "sensor_
 os.environ.setdefault("XDG_CACHE_HOME", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_cache"))
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.dates import AutoDateFormatter, AutoDateLocator
+from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter
 from matplotlib.figure import Figure
 
 from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
@@ -253,6 +253,11 @@ class DarkDropdown(tk.Frame):
     def set_selected(self, selected: str) -> None:
         self.selected = selected
         self.label.configure(text=self._label_for(selected))
+
+    def set_options(self, options: tuple[tuple[str, str], ...], selected: str) -> None:
+        self.options = options
+        self.set_selected(selected)
+        self._close_popup()
 
     def _toggle_popup(self, _event: tk.Event | None = None) -> None:
         if self.popup is not None and self.popup.winfo_exists():
@@ -708,6 +713,7 @@ class SensorDataViewerApp:
 
     def set_time_mode(self, mode: TimeMode) -> None:
         self.time_mode = mode
+        self._sync_display_mode_availability()
         self.update_time_display()
         self.update_info_chips()
         self.update_plot()
@@ -718,6 +724,8 @@ class SensorDataViewerApp:
         self.update_plot()
 
     def set_display_mode(self, mode: DisplayMode) -> None:
+        if mode not in {value for value, _label in self._available_display_modes()}:
+            return
         self.display_mode = mode
         if self.display_dropdown is not None:
             self.display_dropdown.set_selected(mode)
@@ -765,6 +773,7 @@ class SensorDataViewerApp:
         return datetime.combine(start_date, time.min), datetime.combine(end_date, time.min)
 
     def update_time_display(self) -> None:
+        self._sync_display_mode_availability()
         self._style_mode_buttons()
         self._update_navigation_state()
 
@@ -847,6 +856,7 @@ class SensorDataViewerApp:
 
             self._apply_axis_limits()
             self._apply_x_limits(records)
+            self._configure_x_axis_for_display()
         else:
             self.axis_temperature.text(
                 0.5,
@@ -893,13 +903,14 @@ class SensorDataViewerApp:
             )
 
     def _plot_minmax(self, records: list[SensorMeasurement]) -> None:
-        aggregates = self._daily_aggregates(records)
-        offset = timedelta(hours=4) if self.data_mode == "both" else timedelta(0)
+        aggregates = self._aggregates_for_current_mode(records)
+        temperature_offset = -timedelta(hours=2)
+        humidity_offset = timedelta(hours=2)
 
         if self.data_mode in {"temperature", "both"}:
             points = [
                 (
-                    datetime.combine(item["date"], time(hour=12)) - offset,
+                    item["position"] + temperature_offset,
                     item["temperature_min"],
                     item["temperature_max"],
                 )
@@ -911,7 +922,7 @@ class SensorDataViewerApp:
         if self.data_mode in {"humidity", "both"}:
             points = [
                 (
-                    datetime.combine(item["date"], time(hour=12)) + offset,
+                    item["position"] + humidity_offset,
                     item["humidity_min"],
                     item["humidity_max"],
                 )
@@ -921,8 +932,8 @@ class SensorDataViewerApp:
             self._plot_range_bars(self.axis_humidity, points, self.humidity_color)
 
     def _plot_average(self, records: list[SensorMeasurement]) -> None:
-        aggregates = self._daily_aggregates(records)
-        dates = [datetime.combine(item["date"], time(hour=12)) for item in aggregates]
+        aggregates = self._aggregates_for_current_mode(records)
+        dates = [item["position"] for item in aggregates]
 
         if self.data_mode in {"temperature", "both"}:
             values = [item["temperature_mean"] for item in aggregates]
@@ -959,14 +970,15 @@ class SensorDataViewerApp:
         except AttributeError:
             pass
 
-    def _daily_aggregates(self, records: list[SensorMeasurement]) -> list[dict[str, object]]:
+    def _aggregates_for_current_mode(self, records: list[SensorMeasurement]) -> list[dict[str, object]]:
         grouped: dict[date, dict[str, list[float]]] = defaultdict(lambda: {
             "temperature": [],
             "humidity": [],
         })
 
         for record in records:
-            bucket = grouped[record.timestamp.date()]
+            bucket_key = self._aggregation_bucket(record.timestamp)
+            bucket = grouped[bucket_key]
             if record.temperature_c is not None:
                 bucket["temperature"].append(record.temperature_c)
             if record.humidity_percent is not None:
@@ -979,6 +991,7 @@ class SensorDataViewerApp:
             aggregates.append(
                 {
                     "date": day,
+                    "position": self._aggregation_position(day),
                     "temperature_min": min(temperatures) if temperatures else None,
                     "temperature_max": max(temperatures) if temperatures else None,
                     "temperature_mean": sum(temperatures) / len(temperatures) if temperatures else None,
@@ -988,6 +1001,17 @@ class SensorDataViewerApp:
                 }
             )
         return aggregates
+
+    def _aggregation_bucket(self, timestamp: datetime) -> date:
+        day = timestamp.date()
+        if self.time_mode == "year":
+            return day - timedelta(days=day.weekday())
+        return day
+
+    def _aggregation_position(self, bucket: date) -> datetime:
+        if self.time_mode == "year":
+            return datetime.combine(bucket + timedelta(days=3), time(hour=12))
+        return datetime.combine(bucket, time(hour=12))
 
     def _apply_x_limits(self, records: list[SensorMeasurement]) -> None:
         start, end = self.get_current_time_window()
@@ -999,6 +1023,10 @@ class SensorDataViewerApp:
         if min(timestamps) != max(timestamps):
             padding = timedelta(hours=12) if self.display_mode != "detailed" else timedelta(0)
             self.axis_temperature.set_xlim(min(timestamps) - padding, max(timestamps) + padding)
+
+    def _configure_x_axis_for_display(self) -> None:
+        if self.time_mode == "year" and self.display_mode in {"minmax", "average"}:
+            self.axis_temperature.xaxis.set_major_formatter(DateFormatter("KW %V"))
 
     def _reset_plot_axes(self) -> None:
         self.figure.clear()
@@ -1064,50 +1092,83 @@ class SensorDataViewerApp:
             self.axis_humidity.tick_params(axis="y", right=True, labelright=True, colors=self.humidity_color)
 
     def _apply_axis_limits(self) -> None:
-        temp_min = self._parse_axis_limit("temp_min")
-        temp_max = self._parse_axis_limit("temp_max")
-        humidity_min = self._parse_axis_limit("humidity_min")
-        humidity_max = self._parse_axis_limit("humidity_max")
+        temperature_values = [
+            record.temperature_c
+            for record in self.filtered_records
+            if record.temperature_c is not None
+        ]
+        humidity_values = [
+            record.humidity_percent
+            for record in self.filtered_records
+            if record.humidity_percent is not None
+        ]
 
         if self.data_mode in {"temperature", "both"}:
-            self._apply_single_axis_limits(
-                self.axis_temperature,
-                temp_min,
-                temp_max,
-                "Temperatur",
+            bounds = self._resolve_axis_bounds(
                 "temp_min",
                 "temp_max",
+                temperature_values,
+                "Temperatur",
             )
+            if bounds is not None:
+                self.axis_temperature.set_ylim(*bounds)
 
         if self.data_mode in {"humidity", "both"}:
-            self._apply_single_axis_limits(
-                self.axis_humidity,
-                humidity_min,
-                humidity_max,
-                "Feuchte",
+            bounds = self._resolve_axis_bounds(
                 "humidity_min",
                 "humidity_max",
+                humidity_values,
+                "Feuchte",
             )
+            if bounds is not None:
+                self.axis_humidity.set_ylim(*bounds)
 
-    def _apply_single_axis_limits(
+    def _resolve_axis_bounds(
         self,
-        axis,
-        minimum: float | None,
-        maximum: float | None,
-        label: str,
         min_key: str,
         max_key: str,
-    ) -> None:
+        values: list[float],
+        label: str,
+    ) -> tuple[float, float] | None:
+        minimum = self._parse_axis_limit(min_key)
+        maximum = self._parse_axis_limit(max_key)
+
         if minimum is not None and maximum is not None and minimum >= maximum:
             self._mark_axis_limit_invalid(min_key)
             self._mark_axis_limit_invalid(max_key)
             self.status_var.set(f"{label}: min muss kleiner als max sein")
-            return
+            minimum = None
+            maximum = None
 
-        if minimum is not None:
-            axis.set_ylim(bottom=minimum)
-        if maximum is not None:
-            axis.set_ylim(top=maximum)
+        auto_bounds = self._raw_axis_bounds(values)
+        if minimum is None and auto_bounds is not None:
+            minimum = auto_bounds[0]
+        if maximum is None and auto_bounds is not None:
+            maximum = auto_bounds[1]
+
+        if minimum is None and maximum is None:
+            return None
+        if minimum is None:
+            minimum = maximum - 1.0
+        if maximum is None:
+            maximum = minimum + 1.0
+        if minimum == maximum:
+            padding = max(abs(minimum) * 0.05, 1.0)
+            minimum -= padding
+            maximum += padding
+        return minimum, maximum
+
+    def _raw_axis_bounds(self, values: list[float]) -> tuple[float, float] | None:
+        if not values:
+            return None
+
+        minimum = min(values)
+        maximum = max(values)
+        if minimum == maximum:
+            padding = max(abs(minimum) * 0.05, 1.0)
+        else:
+            padding = (maximum - minimum) * 0.08
+        return minimum - padding, maximum + padding
 
     def _parse_axis_limit(self, key: str) -> float | None:
         value = self.axis_limit_vars[key].get().strip()
@@ -1140,6 +1201,29 @@ class SensorDataViewerApp:
     def _style_data_mode_buttons(self) -> None:
         for mode, button in self.data_mode_buttons.items():
             button.set_selected(mode == self.data_mode)
+
+    def _sync_display_mode_availability(self) -> None:
+        available = self._available_display_modes()
+        available_values = {value for value, _label in available}
+
+        if self.display_mode not in available_values:
+            if self.time_mode == "year":
+                self.display_mode = "minmax"
+            else:
+                self.display_mode = available[0][0]
+
+        if self.display_dropdown is not None:
+            self.display_dropdown.set_options(available, self.display_mode)
+
+    def _available_display_modes(self) -> tuple[tuple[DisplayMode, str], ...]:
+        if self.time_mode == "day":
+            return (("detailed", "Detailliert"),)
+        if self.time_mode == "year":
+            return (
+                ("minmax", "Min/Max"),
+                ("average", "Durchschnitt"),
+            )
+        return DISPLAY_MODES
 
     def _update_navigation_state(self) -> None:
         enabled = not (self.time_mode == "all" or self.selected_date is None)
