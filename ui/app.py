@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_matplotlib"))
 os.environ.setdefault("XDG_CACHE_HOME", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_cache"))
 
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.dates import AutoDateFormatter, AutoDateLocator
 from matplotlib.figure import Figure
 
@@ -197,8 +197,8 @@ class SensorDataViewerApp:
     def __init__(self, initial_path: Path | None = None) -> None:
         self.root = tk.Tk()
         self.root.title("Sensor Data Viewer")
-        self.root.geometry("1180x760")
-        self.root.minsize(820, 560)
+        self.root.geometry("1280x860")
+        self.root.minsize(960, 720)
 
         self.bg = "#0b1118"
         self.panel_bg = "#111a24"
@@ -303,19 +303,15 @@ class SensorDataViewerApp:
         self.create_time_control_bar()
 
         self.plot_frame = ttk.Frame(self.root, style="Plot.TFrame")
-        self.plot_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=18, pady=(8, 12))
+        self.plot_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=18, pady=(6, 12))
 
-        self.figure = Figure(figsize=(10, 6), dpi=100, facecolor=self.bg)
+        self.figure = Figure(figsize=(10, 5.2), dpi=100, facecolor=self.bg)
+        self.figure.subplots_adjust(left=0.095, right=0.905, bottom=0.15, top=0.96)
         self.axis_temperature = self.figure.add_subplot(111)
         self.axis_humidity = self.axis_temperature.twinx()
 
         self.canvas = FigureCanvasTkAgg(self.figure, master=self.plot_frame)
         self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-
-        self.nav_toolbar = NavigationToolbar2Tk(self.canvas, self.plot_frame, pack_toolbar=False)
-        self.nav_toolbar.update()
-        self._style_navigation_toolbar()
-        self.nav_toolbar.pack(side=tk.TOP, fill=tk.X)
 
         self.create_bottom_control_bar()
 
@@ -700,8 +696,7 @@ class SensorDataViewerApp:
         self.status_var.set(self._format_status(path, result))
 
     def _plot_records(self, records: list[SensorMeasurement]) -> None:
-        self.axis_temperature.clear()
-        self.axis_humidity.clear()
+        self._reset_plot_axes()
         self._style_axes()
         self._configure_value_axes()
 
@@ -755,16 +750,20 @@ class SensorDataViewerApp:
                 fontsize=16,
             )
 
-        self.figure.tight_layout()
         self.canvas.draw_idle()
+
+    def _reset_plot_axes(self) -> None:
+        self.figure.clear()
+        self.figure.subplots_adjust(left=0.095, right=0.905, bottom=0.15, top=0.96)
+        self.axis_temperature = self.figure.add_subplot(111)
+        self.axis_humidity = self.axis_temperature.twinx()
 
     def _style_axes(self) -> None:
         self.figure.patch.set_facecolor(self.bg)
         self.axis_temperature.set_facecolor(self.bg)
         self.axis_humidity.set_facecolor(self.bg)
 
-        self.axis_temperature.set_title("Temperatur und Luftfeuchtigkeit", color=self.text, pad=14)
-        self.axis_temperature.set_xlabel("Zeit", color=self.muted)
+        self.axis_temperature.set_xlabel("")
         self.axis_temperature.set_ylabel("Temperatur (°C)", color=self.temperature_color)
         self.axis_humidity.set_ylabel("Luftfeuchtigkeit (%)", color=self.humidity_color)
 
@@ -788,6 +787,7 @@ class SensorDataViewerApp:
 
         self.axis_temperature.yaxis.set_visible(show_temperature)
         self.axis_temperature.spines["left"].set_visible(show_temperature)
+        self.axis_temperature.spines["right"].set_visible(False)
         self.axis_temperature.set_ylabel(
             "Temperatur (°C)" if show_temperature else "",
             color=self.temperature_color,
@@ -795,6 +795,9 @@ class SensorDataViewerApp:
 
         self.axis_humidity.yaxis.set_visible(show_humidity)
         self.axis_humidity.spines["right"].set_visible(show_humidity)
+        self.axis_humidity.spines["left"].set_visible(False)
+        self.axis_humidity.spines["top"].set_visible(False)
+        self.axis_humidity.spines["bottom"].set_visible(False)
         self.axis_humidity.set_ylabel(
             "Luftfeuchtigkeit (%)" if show_humidity else "",
             color=self.humidity_color,
@@ -805,6 +808,11 @@ class SensorDataViewerApp:
             self.axis_temperature.spines["left"].set_visible(False)
         else:
             self.axis_temperature.tick_params(axis="y", left=True, labelleft=True)
+
+        if not show_humidity:
+            self.axis_humidity.tick_params(axis="y", right=False, labelright=False)
+        else:
+            self.axis_humidity.tick_params(axis="y", right=True, labelright=True, colors=self.humidity_color)
 
     def _apply_axis_limits(self) -> None:
         temp_min = self._parse_axis_limit("temp_min")
@@ -875,14 +883,6 @@ class SensorDataViewerApp:
             highlightbackground="#ef4444",
             highlightcolor="#ef4444",
         )
-
-    def _style_navigation_toolbar(self) -> None:
-        self.nav_toolbar.configure(background=self.panel_bg)
-        for child in self.nav_toolbar.winfo_children():
-            try:
-                child.configure(background=self.panel_bg)
-            except tk.TclError:
-                pass
 
     def _style_mode_buttons(self) -> None:
         for mode, button in self.mode_buttons.items():
