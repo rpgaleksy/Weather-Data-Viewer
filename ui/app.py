@@ -12,6 +12,13 @@ from tkinter import filedialog, messagebox, ttk
 os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_matplotlib"))
 os.environ.setdefault("XDG_CACHE_HOME", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_cache"))
 
+try:
+    from astral import Observer
+    from astral.sun import sun
+except ImportError:  # Keep the fixed-time fallback usable without optional dependencies.
+    Observer = None
+    sun = None
+
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter, date2num
 from matplotlib.figure import Figure
@@ -340,6 +347,15 @@ class SensorDataViewerApp:
         self.disabled_text = "#6b7280"
         self.text = "#eef2f7"
         self.muted = "#a8b2c1"
+        self.plot_night_color = "#0C1118"
+        self.plot_day_color = "#344864"
+        # Fixed fallback used until location data is configured or Astral is unavailable.
+        self.daylight_start = time(hour=8)
+        self.daylight_end = time(hour=20)
+        # Set both coordinates to enable local sunrise/sunset calculation through Astral.
+        self.sun_latitude: float | None = None
+        self.sun_longitude: float | None = None
+        self.sun_timezone = "Europe/Berlin"
         self.temperature_color = "#f59e0b"
         self.temperature_median_color = "#fcd34d"
         self.humidity_color = "#2489ff"
@@ -910,6 +926,7 @@ class SensorDataViewerApp:
             self._apply_axis_limits()
             self._apply_x_limits(records)
             self._configure_x_axis_for_display()
+            self._add_day_night_background_for_records(records)
         else:
             self.axis_temperature.text(
                 0.5,
@@ -1199,6 +1216,72 @@ class SensorDataViewerApp:
             padding = timedelta(hours=12) if self.display_mode != "detailed" else timedelta(0)
             self.axis_temperature.set_xlim(min(timestamps) - padding, max(timestamps) + padding)
 
+    def get_daylight_window(self, current_date: date) -> tuple[datetime, datetime]:
+        """Return local sunrise/sunset when configured, otherwise fixed daylight."""
+        fallback = (
+            datetime.combine(current_date, self.daylight_start),
+            datetime.combine(current_date, self.daylight_end),
+        )
+        if (
+            Observer is None
+            or sun is None
+            or self.sun_latitude is None
+            or self.sun_longitude is None
+        ):
+            return fallback
+
+        try:
+            solar_times = sun(
+                Observer(latitude=self.sun_latitude, longitude=self.sun_longitude),
+                date=current_date,
+                tzinfo=self.sun_timezone,
+            )
+            sunrise = solar_times["sunrise"].replace(tzinfo=None)
+            sunset = solar_times["sunset"].replace(tzinfo=None)
+            return sunrise, sunset
+        except Exception:
+            # Invalid location/timezone data must never prevent plotting sensor data.
+            return fallback
+
+    def add_day_night_background(
+        self,
+        axis,
+        start_dt: datetime,
+        end_dt: datetime,
+    ) -> None:
+        """Shade daylight portions without changing the data or axis limits."""
+        if end_dt <= start_dt:
+            return
+
+        current_date = start_dt.date()
+        final_date = (end_dt - timedelta(microseconds=1)).date()
+        while current_date <= final_date:
+            daylight_start, daylight_end = self.get_daylight_window(current_date)
+            visible_start = max(start_dt, daylight_start)
+            visible_end = min(end_dt, daylight_end)
+            if visible_start < visible_end:
+                axis.axvspan(
+                    visible_start,
+                    visible_end,
+                    color=self.plot_day_color,
+                    alpha=1.0,
+                    linewidth=0,
+                    zorder=0.1,
+                )
+            current_date += timedelta(days=1)
+
+    def _add_day_night_background_for_records(self, records: list[SensorMeasurement]) -> None:
+        if self.display_mode != "detailed" or not records:
+            return
+
+        start_dt, end_dt = self.get_current_time_window()
+        if start_dt is None or end_dt is None:
+            timestamps = [record.timestamp for record in records]
+            start_dt = min(timestamps)
+            end_dt = max(timestamps)
+
+        self.add_day_night_background(self.axis_temperature, start_dt, end_dt)
+
     def _configure_x_axis_for_display(self) -> None:
         if self.display_mode == "detailed":
             return
@@ -1215,8 +1298,8 @@ class SensorDataViewerApp:
 
     def _style_axes(self) -> None:
         self.figure.patch.set_facecolor(self.bg)
-        self.axis_temperature.set_facecolor(self.bg)
-        self.axis_humidity.set_facecolor(self.bg)
+        self.axis_temperature.set_facecolor(self.plot_night_color)
+        self.axis_humidity.patch.set_visible(False)
 
         self.axis_temperature.set_xlabel("")
         self.axis_temperature.set_ylabel("Temperatur (°C)", color=self.temperature_color)
@@ -1234,6 +1317,7 @@ class SensorDataViewerApp:
 
         self.axis_temperature.tick_params(axis="y", colors=self.temperature_color)
         self.axis_humidity.tick_params(axis="y", colors=self.humidity_color)
+        self.axis_temperature.set_axisbelow(True)
         self.axis_temperature.grid(True, color="#2a3442", linestyle="--", linewidth=0.8, alpha=0.7)
 
     def _configure_value_axes(self) -> None:
