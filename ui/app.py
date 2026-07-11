@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from calendar import monthrange
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 import os
 from pathlib import Path
+import re
 import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -73,6 +75,42 @@ GERMAN_MONTHS = (
     "Oktober",
     "November",
     "Dezember",
+)
+
+
+@dataclass(frozen=True)
+class Location:
+    name: str
+    latitude: float
+    longitude: float
+    timezone: str
+
+
+@dataclass(frozen=True)
+class SunWindows:
+    dawn: datetime
+    sunrise: datetime
+    sunset: datetime
+    dusk: datetime
+
+
+KNOWN_LOCATIONS: dict[str, Location] = {
+    "berlin": Location("Berlin", 52.5200, 13.4050, "Europe/Berlin"),
+    "berlin, germany": Location("Berlin", 52.5200, 13.4050, "Europe/Berlin"),
+    "hamburg": Location("Hamburg", 53.5511, 9.9937, "Europe/Berlin"),
+    "hamburg, germany": Location("Hamburg", 53.5511, 9.9937, "Europe/Berlin"),
+    "münchen": Location("München", 48.1351, 11.5820, "Europe/Berlin"),
+    "munich": Location("München", 48.1351, 11.5820, "Europe/Berlin"),
+    "london": Location("London", 51.5072, -0.1276, "Europe/London"),
+    "london, uk": Location("London", 51.5072, -0.1276, "Europe/London"),
+    "tokyo": Location("Tokyo", 35.6762, 139.6503, "Asia/Tokyo"),
+    "new york": Location("New York", 40.7128, -74.0060, "America/New_York"),
+    "new york, usa": Location("New York", 40.7128, -74.0060, "America/New_York"),
+}
+
+COORDINATE_PATTERN = re.compile(
+    r"^\s*([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?:,|\s+)\s*"
+    r"([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*$"
 )
 
 
@@ -348,14 +386,9 @@ class SensorDataViewerApp:
         self.text = "#eef2f7"
         self.muted = "#a8b2c1"
         self.plot_night_color = "#0C1118"
+        self.plot_twilight_color = "#192432"
         self.plot_day_color = "#344864"
-        # Fixed fallback used until location data is configured or Astral is unavailable.
-        self.daylight_start = time(hour=8)
-        self.daylight_end = time(hour=20)
-        # Set both coordinates to enable local sunrise/sunset calculation through Astral.
-        self.sun_latitude: float | None = None
-        self.sun_longitude: float | None = None
-        self.sun_timezone = "Europe/Berlin"
+        self.default_location_timezone = "Europe/Berlin"
         self.temperature_color = "#f59e0b"
         self.temperature_median_color = "#fcd34d"
         self.humidity_color = "#2489ff"
@@ -379,12 +412,15 @@ class SensorDataViewerApp:
         self.all_records: list[SensorMeasurement] = []
         self.filtered_records: list[SensorMeasurement] = []
         self.selected_date: date | None = None
+        self.current_location: Location | None = None
         self.time_mode: TimeMode = "all"
         self.data_mode: DataMode = "both"
         self.display_mode: DisplayMode = "detailed"
         self.aggregation_mode: AggregationMode = "day"
 
         self.status_var = tk.StringVar(value="Keine Datei geladen")
+        self.location_input_var = tk.StringVar()
+        self.location_display_var = tk.StringVar(value="Standort: Fallback")
         self.window_label_var = tk.StringVar(value="Alle")
         self.time_range_chip_var = tk.StringVar(value="Keine Daten")
         self.temperature_chip_var = tk.StringVar(value="Temp Keine Daten")
@@ -398,6 +434,7 @@ class SensorDataViewerApp:
             "humidity_max": tk.StringVar(value="auto"),
         }
         self.axis_limit_entries: dict[str, tk.Entry] = {}
+        self.location_entry: tk.Entry | None = None
         self.display_dropdown: DarkDropdown | None = None
         self.aggregation_dropdown: DarkDropdown | None = None
         self.chip_widgets: list[tk.Frame] = []
@@ -448,6 +485,7 @@ class SensorDataViewerApp:
             colors=self.button_colors,
         )
         open_button.pack(side=tk.LEFT)
+        self.create_location_control()
 
         self.create_time_control_bar()
 
@@ -471,6 +509,47 @@ class SensorDataViewerApp:
             anchor=tk.W,
         )
         self.status_label.pack(side=tk.BOTTOM, fill=tk.X)
+
+    def create_location_control(self) -> None:
+        location_frame = tk.Frame(self.top_bar, bg=self.bg)
+        location_frame.pack(side=tk.RIGHT)
+
+        tk.Label(
+            location_frame,
+            textvariable=self.location_display_var,
+            bg=self.bg,
+            fg=self.muted,
+            font=("Arial", 10),
+        ).pack(side=tk.LEFT, padx=(0, 10))
+
+        self.location_entry = tk.Entry(
+            location_frame,
+            textvariable=self.location_input_var,
+            width=22,
+            bg=self.control_bg,
+            fg=self.text,
+            insertbackground=self.text,
+            relief=tk.FLAT,
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=self.panel_border,
+            highlightcolor=self.button_active,
+            font=("Arial", 11),
+        )
+        self.location_entry.pack(side=tk.LEFT, ipady=8, padx=(0, 8))
+        self.location_entry.bind("<Return>", self._on_location_submitted)
+
+        set_button = DarkControlButton(
+            location_frame,
+            text="Setzen",
+            command=self.set_location,
+            width=6,
+            padx=8,
+            pady=8,
+            font=("Arial", 11),
+            colors=self.button_colors,
+        )
+        set_button.pack(side=tk.LEFT)
 
     def create_time_control_bar(self) -> None:
         self.time_control_frame = tk.Frame(
@@ -879,6 +958,76 @@ class SensorDataViewerApp:
         self.update_info_chips()
         self._plot_records(self.filtered_records)
 
+    def _on_location_submitted(self, _event: tk.Event | None = None) -> str:
+        self.set_location()
+        return "break"
+
+    def set_location(self) -> None:
+        text = self.location_input_var.get()
+        try:
+            location = self.resolve_location(text)
+        except ValueError as exc:
+            if self.location_entry is not None:
+                self.location_entry.configure(
+                    highlightbackground="#ef4444",
+                    highlightcolor="#ef4444",
+                )
+            self.status_var.set(f"Ungültiger Standort: {exc}")
+            messagebox.showerror("Standort konnte nicht gesetzt werden", str(exc))
+            return
+
+        self.current_location = location
+        self.location_display_var.set(f"Standort: {location.name}")
+        if self.location_entry is not None:
+            self.location_entry.configure(
+                highlightbackground=self.panel_border,
+                highlightcolor=self.button_active,
+            )
+        self.status_var.set(
+            f"Standort gesetzt: {location.name} ({location.latitude:.4f}, {location.longitude:.4f})"
+        )
+        self.update_plot()
+
+    def parse_location_input(self, text: str) -> Location | None:
+        """Parse a latitude/longitude pair while leaving place names for resolution."""
+        match = COORDINATE_PATTERN.fullmatch(text)
+        if match is None:
+            return None
+
+        latitude = float(match.group(1).replace(",", "."))
+        longitude = float(match.group(2).replace(",", "."))
+        if not -90 <= latitude <= 90:
+            raise ValueError("Der Breitengrad muss zwischen -90 und 90 liegen.")
+        if not -180 <= longitude <= 180:
+            raise ValueError("Der Längengrad muss zwischen -180 und 180 liegen.")
+
+        return Location(
+            name=f"{latitude:.4f}, {longitude:.4f}",
+            latitude=latitude,
+            longitude=longitude,
+            timezone=self.default_location_timezone,
+        )
+
+    def resolve_location(self, text: str) -> Location:
+        """Resolve direct coordinates or an entry in the offline location table."""
+        cleaned = " ".join(text.strip().split())
+        if not cleaned:
+            raise ValueError("Bitte Koordinaten oder einen Ortsnamen eingeben.")
+
+        coordinates = self.parse_location_input(cleaned)
+        if coordinates is not None:
+            return coordinates
+
+        location = KNOWN_LOCATIONS.get(cleaned.casefold())
+        if location is not None:
+            return location
+
+        supported_locations = "Berlin, Hamburg, München, London, Tokyo oder New York"
+        raise ValueError(
+            "Ort nicht bekannt. Unterstützt werden aktuell "
+            f"{supported_locations}; alternativ Koordinaten wie 52.5200, 13.4050 verwenden."
+        )
+
     def _choose_csv(self) -> None:
         filename = filedialog.askopenfilename(
             title="CSV öffnen",
@@ -1216,59 +1365,67 @@ class SensorDataViewerApp:
             padding = timedelta(hours=12) if self.display_mode != "detailed" else timedelta(0)
             self.axis_temperature.set_xlim(min(timestamps) - padding, max(timestamps) + padding)
 
-    def get_daylight_window(self, current_date: date) -> tuple[datetime, datetime]:
-        """Return local sunrise/sunset when configured, otherwise fixed daylight."""
-        fallback = (
-            datetime.combine(current_date, self.daylight_start),
-            datetime.combine(current_date, self.daylight_end),
+    def get_sun_windows(self, current_date: date, location: Location | None) -> SunWindows:
+        """Calculate civil twilight and daylight, with a fixed local-time fallback."""
+        fallback = SunWindows(
+            dawn=datetime.combine(current_date, time(hour=7)),
+            sunrise=datetime.combine(current_date, time(hour=8)),
+            sunset=datetime.combine(current_date, time(hour=20)),
+            dusk=datetime.combine(current_date, time(hour=21)),
         )
-        if (
-            Observer is None
-            or sun is None
-            or self.sun_latitude is None
-            or self.sun_longitude is None
-        ):
+        if location is None or Observer is None or sun is None:
             return fallback
 
         try:
             solar_times = sun(
-                Observer(latitude=self.sun_latitude, longitude=self.sun_longitude),
+                Observer(latitude=location.latitude, longitude=location.longitude),
                 date=current_date,
-                tzinfo=self.sun_timezone,
+                tzinfo=location.timezone,
             )
-            sunrise = solar_times["sunrise"].replace(tzinfo=None)
-            sunset = solar_times["sunset"].replace(tzinfo=None)
-            return sunrise, sunset
+            return SunWindows(
+                dawn=solar_times["dawn"].replace(tzinfo=None),
+                sunrise=solar_times["sunrise"].replace(tzinfo=None),
+                sunset=solar_times["sunset"].replace(tzinfo=None),
+                dusk=solar_times["dusk"].replace(tzinfo=None),
+            )
         except Exception:
-            # Invalid location/timezone data must never prevent plotting sensor data.
+            # Polar days, invalid timezone data, or optional-library failures use the safe fallback.
             return fallback
 
-    def add_day_night_background(
+    def add_daylight_background(
         self,
         axis,
         start_dt: datetime,
         end_dt: datetime,
     ) -> None:
-        """Shade daylight portions without changing the data or axis limits."""
+        """Add twilight/day spans while keeping the existing axis limits unchanged."""
         if end_dt <= start_dt:
             return
 
+        original_limits = axis.get_xlim()
         current_date = start_dt.date()
         final_date = (end_dt - timedelta(microseconds=1)).date()
         while current_date <= final_date:
-            daylight_start, daylight_end = self.get_daylight_window(current_date)
-            visible_start = max(start_dt, daylight_start)
-            visible_end = min(end_dt, daylight_end)
-            if visible_start < visible_end:
-                axis.axvspan(
-                    visible_start,
-                    visible_end,
-                    color=self.plot_day_color,
-                    alpha=1.0,
-                    linewidth=0,
-                    zorder=0.1,
-                )
+            windows = self.get_sun_windows(current_date, self.current_location)
+            spans = (
+                (windows.dawn, windows.sunrise, self.plot_twilight_color),
+                (windows.sunrise, windows.sunset, self.plot_day_color),
+                (windows.sunset, windows.dusk, self.plot_twilight_color),
+            )
+            for span_start, span_end, color in spans:
+                visible_start = max(start_dt, span_start)
+                visible_end = min(end_dt, span_end)
+                if visible_start < visible_end:
+                    axis.axvspan(
+                        visible_start,
+                        visible_end,
+                        color=color,
+                        alpha=1.0,
+                        linewidth=0,
+                        zorder=0.1,
+                    )
             current_date += timedelta(days=1)
+        axis.set_xlim(original_limits)
 
     def _add_day_night_background_for_records(self, records: list[SensorMeasurement]) -> None:
         if self.display_mode != "detailed" or not records:
@@ -1280,7 +1437,7 @@ class SensorDataViewerApp:
             start_dt = min(timestamps)
             end_dt = max(timestamps)
 
-        self.add_day_night_background(self.axis_temperature, start_dt, end_dt)
+        self.add_daylight_background(self.axis_temperature, start_dt, end_dt)
 
     def _configure_x_axis_for_display(self) -> None:
         if self.display_mode == "detailed":
