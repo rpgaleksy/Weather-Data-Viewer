@@ -10,6 +10,7 @@ import re
 import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_matplotlib"))
 os.environ.setdefault("XDG_CACHE_HOME", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_cache"))
@@ -92,6 +93,7 @@ class SunWindows:
     sunrise: datetime
     sunset: datetime
     dusk: datetime
+    source: str
 
 
 KNOWN_LOCATIONS: dict[str, Location] = {
@@ -417,6 +419,7 @@ class SensorDataViewerApp:
         self.data_mode: DataMode = "both"
         self.display_mode: DisplayMode = "detailed"
         self.aggregation_mode: AggregationMode = "day"
+        self._last_sun_debug_message = ""
 
         self.status_var = tk.StringVar(value="Keine Datei geladen")
         self.location_input_var = tk.StringVar()
@@ -983,9 +986,10 @@ class SensorDataViewerApp:
                 highlightbackground=self.panel_border,
                 highlightcolor=self.button_active,
             )
-        self.status_var.set(
-            f"Standort gesetzt: {location.name} ({location.latitude:.4f}, {location.longitude:.4f})"
-        )
+        debug_date = self._sun_debug_date()
+        windows = self.get_sun_windows(debug_date, location)
+        self.status_var.set(self._format_sun_debug(debug_date, location, windows))
+        self._log_sun_debug(debug_date, location, windows)
         self.update_plot()
 
     def parse_location_input(self, text: str) -> Location | None:
@@ -1091,7 +1095,7 @@ class SensorDataViewerApp:
         self.canvas.draw_idle()
 
     def _plot_detailed(self, records: list[SensorMeasurement]) -> None:
-        timestamps = [record.timestamp for record in records]
+        timestamps = [self._to_location_datetime(record.timestamp) for record in records]
         temperatures = [
             record.temperature_c if record.temperature_c is not None else float("nan")
             for record in records
@@ -1128,7 +1132,7 @@ class SensorDataViewerApp:
         if self.data_mode in {"temperature", "both"}:
             points = [
                 (
-                    item["position"] + geometry["temperature_offset"],
+                    self._to_location_datetime(item["position"]) + geometry["temperature_offset"],
                     item["temperature_min"],
                     item["temperature_max"],
                 )
@@ -1140,7 +1144,7 @@ class SensorDataViewerApp:
         if self.data_mode in {"humidity", "both"}:
             points = [
                 (
-                    item["position"] + geometry["humidity_offset"],
+                    self._to_location_datetime(item["position"]) + geometry["humidity_offset"],
                     item["humidity_min"],
                     item["humidity_max"],
                 )
@@ -1151,7 +1155,7 @@ class SensorDataViewerApp:
 
     def _plot_average(self, records: list[SensorMeasurement]) -> None:
         aggregates = self._aggregates_for_current_mode(records)
-        dates = [item["position"] for item in aggregates]
+        dates = [self._to_location_datetime(item["position"]) for item in aggregates]
 
         if self.data_mode in {"temperature", "both"}:
             values = [item["temperature_mean"] for item in aggregates]
@@ -1177,7 +1181,7 @@ class SensorDataViewerApp:
 
     def _plot_median(self, records: list[SensorMeasurement]) -> None:
         aggregates = self._aggregates_for_current_mode(records)
-        dates = [item["position"] for item in aggregates]
+        dates = [self._to_location_datetime(item["position"]) for item in aggregates]
 
         if self.data_mode in {"temperature", "both"}:
             values = [item["temperature_median"] for item in aggregates]
@@ -1203,7 +1207,7 @@ class SensorDataViewerApp:
 
     def _plot_average_and_median(self, records: list[SensorMeasurement]) -> None:
         aggregates = self._aggregates_for_current_mode(records)
-        dates = [item["position"] for item in aggregates]
+        dates = [self._to_location_datetime(item["position"]) for item in aggregates]
 
         if self.data_mode in {"temperature", "both"}:
             self.axis_temperature.plot(
@@ -1322,7 +1326,7 @@ class SensorDataViewerApp:
         }
 
     def _bucket_width_days(self, aggregates: list[dict[str, object]]) -> float:
-        positions = [item["position"] for item in aggregates]
+        positions = [self._to_location_datetime(item["position"]) for item in aggregates]
         if len(positions) > 1:
             distances = [
                 date2num(positions[index + 1]) - date2num(positions[index])
@@ -1357,21 +1361,78 @@ class SensorDataViewerApp:
     def _apply_x_limits(self, records: list[SensorMeasurement]) -> None:
         start, end = self.get_current_time_window()
         if start is not None and end is not None:
-            self.axis_temperature.set_xlim(start, end)
+            self.axis_temperature.set_xlim(
+                self._to_location_datetime(start),
+                self._to_location_datetime(end),
+            )
             return
 
-        timestamps = [record.timestamp for record in records]
+        timestamps = [self._to_location_datetime(record.timestamp) for record in records]
         if min(timestamps) != max(timestamps):
             padding = timedelta(hours=12) if self.display_mode != "detailed" else timedelta(0)
             self.axis_temperature.set_xlim(min(timestamps) - padding, max(timestamps) + padding)
 
+    def _location_timezone(self, location: Location | None = None) -> ZoneInfo:
+        selected_location = location or self.current_location
+        timezone_name = (
+            selected_location.timezone
+            if selected_location is not None
+            else self.default_location_timezone
+        )
+        try:
+            return ZoneInfo(timezone_name)
+        except ZoneInfoNotFoundError:
+            return ZoneInfo(self.default_location_timezone)
+
+    def _to_location_datetime(self, value: datetime) -> datetime:
+        """Treat naive sensor timestamps as local time at the selected location."""
+        timezone = self._location_timezone()
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone)
+        return value.astimezone(timezone)
+
+    def _sun_debug_date(self) -> date:
+        start, _end = self.get_current_time_window()
+        if start is not None:
+            return start.date()
+        if self.filtered_records:
+            return min(record.timestamp for record in self.filtered_records).date()
+        return date.today()
+
+    def _format_sun_debug(
+        self,
+        current_date: date,
+        location: Location | None,
+        windows: SunWindows,
+    ) -> str:
+        location_name = location.name if location is not None else "Fallback"
+        timezone_name = self._location_timezone(location).key
+        return (
+            f"Sonne [{windows.source}] {location_name} | {timezone_name} | {current_date:%d.%m.%Y} | "
+            f"Dawn {windows.dawn:%H:%M}, Sunrise {windows.sunrise:%H:%M}, "
+            f"Sunset {windows.sunset:%H:%M}, Dusk {windows.dusk:%H:%M}"
+        )
+
+    def _log_sun_debug(
+        self,
+        current_date: date,
+        location: Location | None,
+        windows: SunWindows,
+    ) -> None:
+        message = self._format_sun_debug(current_date, location, windows)
+        if message != self._last_sun_debug_message:
+            print(message)
+            self._last_sun_debug_message = message
+
     def get_sun_windows(self, current_date: date, location: Location | None) -> SunWindows:
         """Calculate civil twilight and daylight, with a fixed local-time fallback."""
+        timezone = self._location_timezone(location)
         fallback = SunWindows(
-            dawn=datetime.combine(current_date, time(hour=7)),
-            sunrise=datetime.combine(current_date, time(hour=8)),
-            sunset=datetime.combine(current_date, time(hour=20)),
-            dusk=datetime.combine(current_date, time(hour=21)),
+            dawn=datetime.combine(current_date, time(hour=7), tzinfo=timezone),
+            sunrise=datetime.combine(current_date, time(hour=8), tzinfo=timezone),
+            sunset=datetime.combine(current_date, time(hour=20), tzinfo=timezone),
+            dusk=datetime.combine(current_date, time(hour=21), tzinfo=timezone),
+            source="Fallback",
         )
         if location is None or Observer is None or sun is None:
             return fallback
@@ -1380,13 +1441,14 @@ class SensorDataViewerApp:
             solar_times = sun(
                 Observer(latitude=location.latitude, longitude=location.longitude),
                 date=current_date,
-                tzinfo=location.timezone,
+                tzinfo=timezone,
             )
             return SunWindows(
-                dawn=solar_times["dawn"].replace(tzinfo=None),
-                sunrise=solar_times["sunrise"].replace(tzinfo=None),
-                sunset=solar_times["sunset"].replace(tzinfo=None),
-                dusk=solar_times["dusk"].replace(tzinfo=None),
+                dawn=solar_times["dawn"].astimezone(timezone),
+                sunrise=solar_times["sunrise"].astimezone(timezone),
+                sunset=solar_times["sunset"].astimezone(timezone),
+                dusk=solar_times["dusk"].astimezone(timezone),
+                source="Astral",
             )
         except Exception:
             # Polar days, invalid timezone data, or optional-library failures use the safe fallback.
@@ -1399,14 +1461,20 @@ class SensorDataViewerApp:
         end_dt: datetime,
     ) -> None:
         """Add twilight/day spans while keeping the existing axis limits unchanged."""
+        start_dt = self._to_location_datetime(start_dt)
+        end_dt = self._to_location_datetime(end_dt)
         if end_dt <= start_dt:
             return
 
         original_limits = axis.get_xlim()
         current_date = start_dt.date()
         final_date = (end_dt - timedelta(microseconds=1)).date()
+        logged_debug = False
         while current_date <= final_date:
             windows = self.get_sun_windows(current_date, self.current_location)
+            if not logged_debug:
+                self._log_sun_debug(current_date, self.current_location, windows)
+                logged_debug = True
             spans = (
                 (windows.dawn, windows.sunrise, self.plot_twilight_color),
                 (windows.sunrise, windows.sunset, self.plot_day_color),
@@ -1433,7 +1501,7 @@ class SensorDataViewerApp:
 
         start_dt, end_dt = self.get_current_time_window()
         if start_dt is None or end_dt is None:
-            timestamps = [record.timestamp for record in records]
+            timestamps = [self._to_location_datetime(record.timestamp) for record in records]
             start_dt = min(timestamps)
             end_dt = max(timestamps)
 
@@ -1443,9 +1511,13 @@ class SensorDataViewerApp:
         if self.display_mode == "detailed":
             return
         if self.aggregation_mode == "week":
-            self.axis_temperature.xaxis.set_major_formatter(DateFormatter("KW %V"))
+            self.axis_temperature.xaxis.set_major_formatter(
+                DateFormatter("KW %V", tz=self._location_timezone())
+            )
         elif self.aggregation_mode == "month":
-            self.axis_temperature.xaxis.set_major_formatter(DateFormatter("%b %Y"))
+            self.axis_temperature.xaxis.set_major_formatter(
+                DateFormatter("%b %Y", tz=self._location_timezone())
+            )
 
     def _reset_plot_axes(self) -> None:
         self.figure.clear()
@@ -1462,8 +1534,9 @@ class SensorDataViewerApp:
         self.axis_temperature.set_ylabel("Temperatur (°C)", color=self.temperature_color)
         self.axis_humidity.set_ylabel("Luftfeuchtigkeit (%)", color=self.humidity_color)
 
-        locator = AutoDateLocator()
-        formatter = AutoDateFormatter(locator)
+        timezone = self._location_timezone()
+        locator = AutoDateLocator(tz=timezone)
+        formatter = AutoDateFormatter(locator, tz=timezone)
         self.axis_temperature.xaxis.set_major_locator(locator)
         self.axis_temperature.xaxis.set_major_formatter(formatter)
 
