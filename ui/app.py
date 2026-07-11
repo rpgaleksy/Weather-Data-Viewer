@@ -63,9 +63,9 @@ DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
     ("detailed", "Detailliert"),
     ("minmax", "Min/Max"),
     ("average", "Durchschnitt"),
-    ("median", "Median"),
-    ("avgmed", "AVG+MED"),
-    ("percentile", "P10/P90"),
+    ("percentile", "Median+"),
+    ("avgmed", "AVG + Median+"),
+    ("minmax_median", "Min/Max + Median+"),
 )
 
 HUMIDITY_DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
@@ -1773,16 +1773,16 @@ class SensorDataViewerApp:
             self._plot_temperature_range(aggregates, "temperature_min", "temperature_max")
         elif mode == "average":
             self._plot_temperature_series(aggregates, "temperature_mean")
-        elif mode == "median":
-            self._plot_temperature_series(aggregates, "temperature_median", alternate=True)
         elif mode == "avgmed":
-            self._plot_temperature_series(aggregates, "temperature_mean")
-            self._plot_temperature_series(
+            self._plot_temperature_range(
                 aggregates,
-                "temperature_median",
-                alternate=True,
-                linestyle="--",
+                "temperature_p10",
+                "temperature_p90",
+                median_key="temperature_median",
+                alpha=self.theme.percentile_band_alpha,
+                width_scale=0.9,
             )
+            self._plot_temperature_series(aggregates, "temperature_mean")
         elif mode == "percentile":
             self._plot_temperature_range(
                 aggregates,
@@ -1790,6 +1790,23 @@ class SensorDataViewerApp:
                 "temperature_p90",
                 median_key="temperature_median",
                 alpha=self.theme.percentile_band_alpha,
+                width_scale=0.9,
+            )
+        elif mode == "minmax_median":
+            self._plot_temperature_range(
+                aggregates,
+                "temperature_min",
+                "temperature_max",
+                alpha=0.25,
+                width_scale=0.55,
+            )
+            self._plot_temperature_range(
+                aggregates,
+                "temperature_p10",
+                "temperature_p90",
+                median_key="temperature_median",
+                alpha=self.theme.percentile_band_alpha,
+                width_scale=0.9,
             )
 
     def _plot_humidity_display(
@@ -1806,16 +1823,16 @@ class SensorDataViewerApp:
             self._plot_humidity_range(aggregates, "humidity_min", "humidity_max")
         elif mode == "average":
             self._plot_humidity_series(aggregates, "humidity_mean")
-        elif mode == "median":
-            self._plot_humidity_series(aggregates, "humidity_median", alternate=True)
         elif mode == "avgmed":
-            self._plot_humidity_series(aggregates, "humidity_mean")
-            self._plot_humidity_series(
+            self._plot_humidity_range(
                 aggregates,
-                "humidity_median",
-                alternate=True,
-                linestyle="--",
+                "humidity_p10",
+                "humidity_p90",
+                median_key="humidity_median",
+                alpha=self.theme.percentile_band_alpha,
+                width_scale=0.9,
             )
+            self._plot_humidity_series(aggregates, "humidity_mean")
         elif mode == "percentile":
             self._plot_humidity_range(
                 aggregates,
@@ -1823,6 +1840,23 @@ class SensorDataViewerApp:
                 "humidity_p90",
                 median_key="humidity_median",
                 alpha=self.theme.percentile_band_alpha,
+                width_scale=0.9,
+            )
+        elif mode == "minmax_median":
+            self._plot_humidity_range(
+                aggregates,
+                "humidity_min",
+                "humidity_max",
+                alpha=0.25,
+                width_scale=0.55,
+            )
+            self._plot_humidity_range(
+                aggregates,
+                "humidity_p10",
+                "humidity_p90",
+                median_key="humidity_median",
+                alpha=self.theme.percentile_band_alpha,
+                width_scale=0.9,
             )
 
     def _plot_temperature_detailed(self, records: list[SensorMeasurement]) -> None:
@@ -1915,6 +1949,7 @@ class SensorDataViewerApp:
         *,
         median_key: str | None = None,
         alpha: float = 0.95,
+        width_scale: float = 1.0,
     ) -> None:
         geometry = self._range_bar_geometry(aggregates)
         points = [
@@ -1930,7 +1965,7 @@ class SensorDataViewerApp:
             self.plot_gradient_range_bars(
                 self.axis_temperature,
                 points,
-                geometry["bar_width_days"],
+                geometry["bar_width_days"] * width_scale,
                 alpha=alpha,
             )
         else:
@@ -1938,7 +1973,7 @@ class SensorDataViewerApp:
                 self.axis_temperature,
                 points,
                 self.temperature_color,
-                geometry["bar_width_days"],
+                geometry["bar_width_days"] * width_scale,
                 alpha=alpha,
             )
         if median_key is not None:
@@ -1959,6 +1994,7 @@ class SensorDataViewerApp:
         *,
         median_key: str | None = None,
         alpha: float = 0.95,
+        width_scale: float = 1.0,
     ) -> None:
         geometry = self._range_bar_geometry(aggregates)
         points = [
@@ -1975,7 +2011,7 @@ class SensorDataViewerApp:
             self.axis_humidity,
             points,
             color,
-            geometry["bar_width_days"],
+            geometry["bar_width_days"] * width_scale,
             alpha=alpha,
         )
         if median_key is not None:
@@ -2820,14 +2856,6 @@ class SensorDataViewerApp:
     def _available_temperature_display_modes(self) -> tuple[tuple[DisplayMode, str], ...]:
         if self.time_mode == "day":
             return (("detailed", "Detailliert"),)
-        if self.time_mode == "year":
-            return (
-                ("minmax", "Min/Max"),
-                ("average", "Durchschnitt"),
-                ("median", "Median"),
-                ("avgmed", "AVG+MED"),
-                ("percentile", "P10/P90"),
-            )
         return DISPLAY_MODES
 
     def _available_humidity_display_modes(self) -> tuple[tuple[DisplayMode, str], ...]:
