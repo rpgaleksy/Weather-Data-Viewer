@@ -4,6 +4,7 @@ from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+import math
 import os
 from pathlib import Path
 import re
@@ -23,11 +24,18 @@ except ImportError:  # Keep the fixed-time fallback usable without optional depe
     sun = None
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.collections import LineCollection
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter, date2num
 from matplotlib.figure import Figure
 
 from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
-from sensor_data.themes import get_theme
+from sensor_data.themes import (
+    DEFAULT_SHOW_DAY_NIGHT_BACKGROUND,
+    DEFAULT_USE_TEMPERATURE_COLORS,
+    TemperatureScale,
+    get_theme,
+)
 
 
 TimeMode = str
@@ -115,6 +123,30 @@ COORDINATE_PATTERN = re.compile(
     r"^\s*([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?:,|\s+)\s*"
     r"([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*$"
 )
+
+
+def interpolate_color(color_a: str, color_b: str, t: float) -> str:
+    """Return a clamped linear interpolation between two six-digit hex colors."""
+    ratio = min(1.0, max(0.0, t))
+    rgb_a = tuple(int(color_a[index:index + 2], 16) for index in (1, 3, 5))
+    rgb_b = tuple(int(color_b[index:index + 2], 16) for index in (1, 3, 5))
+    rgb = tuple(round(start + (end - start) * ratio) for start, end in zip(rgb_a, rgb_b))
+    return "#{:02X}{:02X}{:02X}".format(*rgb)
+
+
+def temperature_to_color(temp_c: float, scale: TemperatureScale) -> str:
+    """Map a temperature to the configured color scale, clamped at both ends."""
+    if temp_c <= scale[0][0]:
+        return scale[0][1]
+    if temp_c >= scale[-1][0]:
+        return scale[-1][1]
+
+    for (lower_temp, lower_color), (upper_temp, upper_color) in zip(scale, scale[1:]):
+        if lower_temp <= temp_c <= upper_temp:
+            ratio = (temp_c - lower_temp) / (upper_temp - lower_temp)
+            return interpolate_color(lower_color, upper_color, ratio)
+
+    return scale[-1][1]
 
 
 class DarkControlButton(tk.Frame):
@@ -368,6 +400,86 @@ class DarkDropdown(tk.Frame):
         return next((label for value, label in self.options if value == selected), selected)
 
 
+class DarkMenuToggle(tk.Frame):
+    """Theme-controlled checkbox replacement for menu popovers on macOS."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        variable: tk.BooleanVar,
+        command,
+        *,
+        colors: dict[str, str],
+    ) -> None:
+        super().__init__(parent, bg=colors["inactive"], highlightthickness=0, cursor="hand2")
+        self.variable = variable
+        self.command = command
+        self.colors = colors
+        self.hovered = False
+
+        self.indicator = tk.Label(
+            self,
+            width=2,
+            bg=colors["inactive"],
+            fg=colors["text"],
+            font=("Arial", 12, "bold"),
+            anchor=tk.CENTER,
+            cursor="hand2",
+        )
+        self.indicator.pack(side=tk.LEFT, padx=(10, 6), pady=8)
+        self.label = tk.Label(
+            self,
+            text=text,
+            bg=colors["inactive"],
+            fg=colors["text"],
+            font=("Arial", 11),
+            anchor=tk.W,
+            cursor="hand2",
+        )
+        self.label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 14), pady=8)
+
+        for widget in (self, self.indicator, self.label):
+            widget.bind("<ButtonRelease-1>", self._toggle)
+            widget.bind("<Enter>", self._on_enter)
+            widget.bind("<Leave>", self._on_leave)
+
+        self._render()
+
+    def _toggle(self, _event: tk.Event | None = None) -> None:
+        self.variable.set(not self.variable.get())
+        self._render()
+        self.command()
+
+    def _on_enter(self, _event: tk.Event) -> None:
+        self.hovered = True
+        self._render()
+
+    def _on_leave(self, _event: tk.Event) -> None:
+        self.hovered = False
+        self._render()
+
+    def _render(self) -> None:
+        selected = self.variable.get()
+        if selected:
+            background = self.colors["active"]
+            foreground = self.colors["selected_text"]
+        elif self.hovered:
+            background = self.colors["hover"]
+            foreground = self.colors["text"]
+        else:
+            background = self.colors["inactive"]
+            foreground = self.colors["text"]
+
+        self.configure(bg=background)
+        self.indicator.configure(
+            text="✓" if selected else "",
+            bg=background,
+            fg=foreground,
+        )
+        self.label.configure(bg=background, fg=foreground)
+
+
 class SensorDataViewerApp:
     def __init__(self, initial_path: Path | None = None) -> None:
         self.root = tk.Tk()
@@ -399,6 +511,7 @@ class SensorDataViewerApp:
         self.temperature_median_color = self.theme.temperature_alt
         self.humidity_color = self.theme.humidity
         self.humidity_median_color = self.theme.humidity_alt
+        self.humidity_alt_for_temperature_scale = self.theme.humidity_alt_for_temperature_scale
         self.button_colors = {
             "active": self.button_active,
             "inactive": self.button_bg,
@@ -426,6 +539,10 @@ class SensorDataViewerApp:
         self._last_sun_debug_message = ""
 
         self.status_var = tk.StringVar(value="Keine Datei geladen")
+        self.use_temperature_colors_var = tk.BooleanVar(value=DEFAULT_USE_TEMPERATURE_COLORS)
+        self.show_day_night_background_var = tk.BooleanVar(
+            value=DEFAULT_SHOW_DAY_NIGHT_BACKGROUND
+        )
         self.location_input_var = tk.StringVar()
         self.location_display_var = tk.StringVar(value="Standort: Fallback")
         self.window_label_var = tk.StringVar(value="Alle")
@@ -442,6 +559,7 @@ class SensorDataViewerApp:
         }
         self.axis_limit_entries: dict[str, tk.Entry] = {}
         self.location_entry: tk.Entry | None = None
+        self.config_popup: tk.Toplevel | None = None
         self.display_dropdown: DarkDropdown | None = None
         self.aggregation_dropdown: DarkDropdown | None = None
         self.chip_widgets: list[tk.Frame] = []
@@ -557,6 +675,67 @@ class SensorDataViewerApp:
             colors=self.button_colors,
         )
         set_button.pack(side=tk.LEFT)
+
+        self.config_button = DarkControlButton(
+            location_frame,
+            text="⚙",
+            command=self._toggle_config_menu,
+            width=3,
+            padx=7,
+            pady=7,
+            font=("Arial", 15),
+            colors=self.button_colors,
+        )
+        self.config_button.pack(side=tk.LEFT, padx=(8, 0))
+
+    def _toggle_config_menu(self) -> None:
+        if self.config_popup is not None and self.config_popup.winfo_exists():
+            self._close_config_menu()
+            return
+
+        popup = tk.Toplevel(self.root)
+        popup.overrideredirect(True)
+        popup.configure(bg=self.panel_border)
+        popup.geometry(
+            f"+{self.config_button.winfo_rootx() - 220 + self.config_button.winfo_width()}"
+            f"+{self.config_button.winfo_rooty() + self.config_button.winfo_height() + 4}"
+        )
+        popup.bind("<FocusOut>", lambda _event: self._close_config_menu())
+        self.config_popup = popup
+
+        menu = tk.Frame(popup, bg=self.control_bg)
+        menu.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+        tk.Label(
+            menu,
+            text="Anzeige",
+            bg=self.control_bg,
+            fg=self.muted,
+            font=("Arial", 10),
+            anchor=tk.W,
+        ).pack(fill=tk.X, padx=12, pady=(10, 4))
+        DarkMenuToggle(
+            menu,
+            "Temperaturfarben verwenden",
+            self.use_temperature_colors_var,
+            self._on_display_config_changed,
+            colors=self.button_colors,
+        ).pack(fill=tk.X, padx=4, pady=(0, 2))
+        DarkMenuToggle(
+            menu,
+            "Tag/Nacht-Hintergrund",
+            self.show_day_night_background_var,
+            self._on_display_config_changed,
+            colors=self.button_colors,
+        ).pack(fill=tk.X, padx=4, pady=(0, 4))
+        popup.focus_force()
+
+    def _close_config_menu(self) -> None:
+        if self.config_popup is not None and self.config_popup.winfo_exists():
+            self.config_popup.destroy()
+        self.config_popup = None
+
+    def _on_display_config_changed(self) -> None:
+        self.update_plot()
 
     def create_time_control_bar(self) -> None:
         self.time_control_frame = tk.Frame(
@@ -885,48 +1064,70 @@ class SensorDataViewerApp:
         self.update_plot()
 
     def shift_time_window(self, direction: int) -> None:
-        if self.time_mode == "all" or self.selected_date is None:
+        adjacent_window = self.get_adjacent_time_window(direction)
+        if (
+            self.selected_date is None
+            or adjacent_window is None
+            or not self.time_window_has_data(*adjacent_window)
+        ):
             return
 
-        if self.time_mode == "day":
-            self.selected_date += timedelta(days=direction)
-        elif self.time_mode == "week":
-            self.selected_date += timedelta(weeks=direction)
-        elif self.time_mode == "month":
-            self.selected_date = self._shift_month(self.selected_date, direction)
-        elif self.time_mode == "year":
-            self.selected_date = self._shift_year(self.selected_date, direction)
-
+        self.selected_date = self._shift_anchor_date(self.selected_date, direction)
         self.update_time_display()
         self.update_info_chips()
         self.update_plot()
+
+    def _shift_anchor_date(self, value: date, direction: int) -> date:
+        if self.time_mode == "day":
+            return value + timedelta(days=direction)
+        if self.time_mode == "week":
+            return value + timedelta(weeks=direction)
+        if self.time_mode == "month":
+            return self._shift_month(value, direction)
+        if self.time_mode == "year":
+            return self._shift_year(value, direction)
+        return value
+
+    def _time_window_for_date(
+        self,
+        anchor_date: date,
+    ) -> tuple[datetime, datetime] | None:
+        if self.time_mode == "day":
+            start_date = anchor_date
+            end_date = start_date + timedelta(days=1)
+        elif self.time_mode == "week":
+            start_date = anchor_date - timedelta(days=anchor_date.weekday())
+            end_date = start_date + timedelta(days=7)
+        elif self.time_mode == "month":
+            start_date = anchor_date.replace(day=1)
+            end_date = self._shift_month(start_date, 1)
+        elif self.time_mode == "year":
+            start_date = anchor_date.replace(month=1, day=1)
+            end_date = start_date.replace(year=start_date.year + 1)
+        else:
+            return None
+
+        return datetime.combine(start_date, time.min), datetime.combine(end_date, time.min)
 
     def get_current_time_window(self) -> tuple[datetime | None, datetime | None]:
         if self.time_mode == "all" or self.selected_date is None:
             return None, None
 
-        if self.time_mode == "day":
-            start_date = self.selected_date
-            end_date = start_date + timedelta(days=1)
-        elif self.time_mode == "week":
-            start_date = self.selected_date - timedelta(days=self.selected_date.weekday())
-            end_date = start_date + timedelta(days=7)
-        elif self.time_mode == "month":
-            start_date = self.selected_date.replace(day=1)
-            end_date = self._shift_month(start_date, 1)
-        elif self.time_mode == "year":
-            start_date = self.selected_date.replace(month=1, day=1)
-            end_date = start_date.replace(year=start_date.year + 1)
-        else:
-            return None, None
+        return self._time_window_for_date(self.selected_date)
 
-        return datetime.combine(start_date, time.min), datetime.combine(end_date, time.min)
+    def get_adjacent_time_window(self, direction: int) -> tuple[datetime, datetime] | None:
+        if self.time_mode == "all" or self.selected_date is None or direction not in {-1, 1}:
+            return None
+        return self._time_window_for_date(self._shift_anchor_date(self.selected_date, direction))
+
+    def time_window_has_data(self, start: datetime, end: datetime) -> bool:
+        return any(start <= record.timestamp < end for record in self.all_records)
 
     def update_time_display(self) -> None:
         self._sync_display_mode_availability()
         self._sync_aggregation_mode_availability()
         self._style_mode_buttons()
-        self._update_navigation_state()
+        self.update_navigation_button_states()
 
         if self.time_mode == "all":
             self.window_label_var.set("Alle")
@@ -1098,6 +1299,115 @@ class SensorDataViewerApp:
 
         self.canvas.draw_idle()
 
+    def _uses_temperature_colors(self) -> bool:
+        return self.use_temperature_colors_var.get()
+
+    def _humidity_plot_color(self, *, alternate: bool = False) -> str:
+        if self._uses_temperature_colors():
+            return self.humidity_alt_for_temperature_scale
+        return self.humidity_median_color if alternate else self.humidity_color
+
+    def _temperature_color(self, value: float) -> str:
+        return temperature_to_color(value, self.theme.temperature_scale)
+
+    def plot_colored_line(
+        self,
+        axis,
+        timestamps: list[datetime],
+        values: list[float | None],
+        *,
+        linewidth: float,
+        markersize: float,
+        linestyle: str = "-",
+    ) -> None:
+        """Plot a temperature line with color-interpolated segments and points."""
+        segments: list[list[tuple[float, float]]] = []
+        segment_colors: list[str] = []
+        point_times: list[datetime] = []
+        point_values: list[float] = []
+        previous: tuple[datetime, float] | None = None
+
+        for timestamp, value in zip(timestamps, values):
+            if value is None or not math.isfinite(value):
+                previous = None
+                continue
+
+            point_times.append(timestamp)
+            point_values.append(value)
+            if previous is not None:
+                previous_time, previous_value = previous
+                segments.append(
+                    [
+                        (date2num(previous_time), previous_value),
+                        (date2num(timestamp), value),
+                    ]
+                )
+                segment_colors.append(self._temperature_color((previous_value + value) / 2))
+            previous = (timestamp, value)
+
+        if segments:
+            axis.add_collection(
+                LineCollection(
+                    segments,
+                    colors=segment_colors,
+                    linewidths=linewidth,
+                    linestyles=linestyle,
+                    zorder=2,
+                )
+            )
+        if point_times:
+            axis.scatter(
+                point_times,
+                point_values,
+                c=[self._temperature_color(value) for value in point_values],
+                s=markersize ** 2,
+                linewidths=0,
+                zorder=3,
+            )
+
+    def plot_gradient_range_bars(
+        self,
+        axis,
+        points: list[tuple[datetime, float, float]],
+        width_days: float,
+    ) -> None:
+        """Draw Min/Max range bars with a temperature-dependent vertical gradient."""
+        for position, minimum, maximum in points:
+            x_position = date2num(position)
+            if minimum == maximum:
+                axis.scatter(
+                    [position],
+                    [minimum],
+                    c=[self._temperature_color(minimum)],
+                    marker="s",
+                    s=width_days * 600,
+                    linewidths=0,
+                    zorder=3,
+                )
+                continue
+
+            color_map = LinearSegmentedColormap.from_list(
+                "temperature_range",
+                [self._temperature_color(minimum), self._temperature_color(maximum)],
+            )
+            gradient = [[index / 255] for index in range(256)]
+            axis.imshow(
+                gradient,
+                extent=(
+                    x_position - width_days / 2,
+                    x_position + width_days / 2,
+                    minimum,
+                    maximum,
+                ),
+                origin="lower",
+                aspect="auto",
+                interpolation="bilinear",
+                cmap=color_map,
+                vmin=0,
+                vmax=1,
+                zorder=2,
+            )
+
     def _plot_detailed(self, records: list[SensorMeasurement]) -> None:
         timestamps = [self._to_location_datetime(record.timestamp) for record in records]
         temperatures = [
@@ -1110,20 +1420,29 @@ class SensorDataViewerApp:
         ]
 
         if self.data_mode in {"temperature", "both"}:
-            self.axis_temperature.plot(
-                timestamps,
-                temperatures,
-                color=self.temperature_color,
-                linewidth=1.4,
-                marker=".",
-                markersize=3,
-            )
+            if self._uses_temperature_colors():
+                self.plot_colored_line(
+                    self.axis_temperature,
+                    timestamps,
+                    temperatures,
+                    linewidth=1.4,
+                    markersize=3,
+                )
+            else:
+                self.axis_temperature.plot(
+                    timestamps,
+                    temperatures,
+                    color=self.temperature_color,
+                    linewidth=1.4,
+                    marker=".",
+                    markersize=3,
+                )
 
         if self.data_mode in {"humidity", "both"}:
             self.axis_humidity.plot(
                 timestamps,
                 humidities,
-                color=self.humidity_color,
+                color=self._humidity_plot_color(),
                 linewidth=1.4,
                 marker=".",
                 markersize=3,
@@ -1143,7 +1462,19 @@ class SensorDataViewerApp:
                 for item in aggregates
                 if item["temperature_min"] is not None and item["temperature_max"] is not None
             ]
-            self._plot_range_bars(self.axis_temperature, points, self.temperature_color, geometry["bar_width_days"])
+            if self._uses_temperature_colors():
+                self.plot_gradient_range_bars(
+                    self.axis_temperature,
+                    points,
+                    geometry["bar_width_days"],
+                )
+            else:
+                self._plot_range_bars(
+                    self.axis_temperature,
+                    points,
+                    self.temperature_color,
+                    geometry["bar_width_days"],
+                )
 
         if self.data_mode in {"humidity", "both"}:
             points = [
@@ -1155,7 +1486,12 @@ class SensorDataViewerApp:
                 for item in aggregates
                 if item["humidity_min"] is not None and item["humidity_max"] is not None
             ]
-            self._plot_range_bars(self.axis_humidity, points, self.humidity_color, geometry["bar_width_days"])
+            self._plot_range_bars(
+                self.axis_humidity,
+                points,
+                self._humidity_plot_color(),
+                geometry["bar_width_days"],
+            )
 
     def _plot_average(self, records: list[SensorMeasurement]) -> None:
         aggregates = self._aggregates_for_current_mode(records)
@@ -1163,21 +1499,30 @@ class SensorDataViewerApp:
 
         if self.data_mode in {"temperature", "both"}:
             values = [item["temperature_mean"] for item in aggregates]
-            self.axis_temperature.plot(
-                dates,
-                values,
-                color=self.temperature_color,
-                linewidth=1.6,
-                marker=".",
-                markersize=4,
-            )
+            if self._uses_temperature_colors():
+                self.plot_colored_line(
+                    self.axis_temperature,
+                    dates,
+                    values,
+                    linewidth=1.6,
+                    markersize=4,
+                )
+            else:
+                self.axis_temperature.plot(
+                    dates,
+                    values,
+                    color=self.temperature_color,
+                    linewidth=1.6,
+                    marker=".",
+                    markersize=4,
+                )
 
         if self.data_mode in {"humidity", "both"}:
             values = [item["humidity_mean"] for item in aggregates]
             self.axis_humidity.plot(
                 dates,
                 values,
-                color=self.humidity_color,
+                color=self._humidity_plot_color(),
                 linewidth=1.6,
                 marker=".",
                 markersize=4,
@@ -1189,21 +1534,30 @@ class SensorDataViewerApp:
 
         if self.data_mode in {"temperature", "both"}:
             values = [item["temperature_median"] for item in aggregates]
-            self.axis_temperature.plot(
-                dates,
-                values,
-                color=self.temperature_median_color,
-                linewidth=1.6,
-                marker=".",
-                markersize=4,
-            )
+            if self._uses_temperature_colors():
+                self.plot_colored_line(
+                    self.axis_temperature,
+                    dates,
+                    values,
+                    linewidth=1.6,
+                    markersize=4,
+                )
+            else:
+                self.axis_temperature.plot(
+                    dates,
+                    values,
+                    color=self.temperature_median_color,
+                    linewidth=1.6,
+                    marker=".",
+                    markersize=4,
+                )
 
         if self.data_mode in {"humidity", "both"}:
             values = [item["humidity_median"] for item in aggregates]
             self.axis_humidity.plot(
                 dates,
                 values,
-                color=self.humidity_median_color,
+                color=self._humidity_plot_color(alternate=True),
                 linewidth=1.6,
                 marker=".",
                 markersize=4,
@@ -1214,29 +1568,48 @@ class SensorDataViewerApp:
         dates = [self._to_location_datetime(item["position"]) for item in aggregates]
 
         if self.data_mode in {"temperature", "both"}:
-            self.axis_temperature.plot(
-                dates,
-                [item["temperature_mean"] for item in aggregates],
-                color=self.temperature_color,
-                linewidth=1.6,
-                marker=".",
-                markersize=4,
-            )
-            self.axis_temperature.plot(
-                dates,
-                [item["temperature_median"] for item in aggregates],
-                color=self.temperature_median_color,
-                linewidth=1.4,
-                marker=".",
-                markersize=4,
-                linestyle="--",
-            )
+            average_values = [item["temperature_mean"] for item in aggregates]
+            median_values = [item["temperature_median"] for item in aggregates]
+            if self._uses_temperature_colors():
+                self.plot_colored_line(
+                    self.axis_temperature,
+                    dates,
+                    average_values,
+                    linewidth=1.6,
+                    markersize=4,
+                )
+                self.plot_colored_line(
+                    self.axis_temperature,
+                    dates,
+                    median_values,
+                    linewidth=1.4,
+                    markersize=4,
+                    linestyle="--",
+                )
+            else:
+                self.axis_temperature.plot(
+                    dates,
+                    average_values,
+                    color=self.temperature_color,
+                    linewidth=1.6,
+                    marker=".",
+                    markersize=4,
+                )
+                self.axis_temperature.plot(
+                    dates,
+                    median_values,
+                    color=self.temperature_median_color,
+                    linewidth=1.4,
+                    marker=".",
+                    markersize=4,
+                    linestyle="--",
+                )
 
         if self.data_mode in {"humidity", "both"}:
             self.axis_humidity.plot(
                 dates,
                 [item["humidity_mean"] for item in aggregates],
-                color=self.humidity_color,
+                color=self._humidity_plot_color(),
                 linewidth=1.6,
                 marker=".",
                 markersize=4,
@@ -1244,7 +1617,7 @@ class SensorDataViewerApp:
             self.axis_humidity.plot(
                 dates,
                 [item["humidity_median"] for item in aggregates],
-                color=self.humidity_median_color,
+                color=self._humidity_plot_color(alternate=True),
                 linewidth=1.4,
                 marker=".",
                 markersize=4,
@@ -1500,7 +1873,11 @@ class SensorDataViewerApp:
         axis.set_xlim(original_limits)
 
     def _add_day_night_background_for_records(self, records: list[SensorMeasurement]) -> None:
-        if self.display_mode != "detailed" or not records:
+        if (
+            not self.show_day_night_background_var.get()
+            or self.display_mode != "detailed"
+            or not records
+        ):
             return
 
         start_dt, end_dt = self.get_current_time_window()
@@ -1531,12 +1908,20 @@ class SensorDataViewerApp:
 
     def _style_axes(self) -> None:
         self.figure.patch.set_facecolor(self.plot_frame_color)
-        self.axis_temperature.set_facecolor(self.plot_night_color)
+        background = (
+            self.plot_night_color
+            if self.show_day_night_background_var.get()
+            else self.theme.plot_background
+        )
+        self.axis_temperature.set_facecolor(background)
         self.axis_humidity.patch.set_visible(False)
 
         self.axis_temperature.set_xlabel("")
         self.axis_temperature.set_ylabel("Temperatur (°C)", color=self.temperature_color)
-        self.axis_humidity.set_ylabel("Luftfeuchtigkeit (%)", color=self.humidity_color)
+        self.axis_humidity.set_ylabel(
+            "Luftfeuchtigkeit (%)",
+            color=self._humidity_plot_color(),
+        )
 
         timezone = self._location_timezone()
         locator = AutoDateLocator(tz=timezone)
@@ -1550,7 +1935,7 @@ class SensorDataViewerApp:
                 spine.set_color(self.theme.axis)
 
         self.axis_temperature.tick_params(axis="y", colors=self.temperature_color)
-        self.axis_humidity.tick_params(axis="y", colors=self.humidity_color)
+        self.axis_humidity.tick_params(axis="y", colors=self._humidity_plot_color())
         self.axis_temperature.set_axisbelow(True)
         self.axis_temperature.grid(
             True,
@@ -1581,7 +1966,7 @@ class SensorDataViewerApp:
         self.axis_humidity.spines["bottom"].set_visible(False)
         self.axis_humidity.set_ylabel(
             "Luftfeuchtigkeit (%)" if show_humidity else "",
-            color=self.humidity_color,
+            color=self._humidity_plot_color(),
         )
 
         if self.data_mode == "humidity":
@@ -1592,7 +1977,12 @@ class SensorDataViewerApp:
         if not show_humidity:
             self.axis_humidity.tick_params(axis="y", right=False, labelright=False)
         else:
-            self.axis_humidity.tick_params(axis="y", right=True, labelright=True, colors=self.humidity_color)
+            self.axis_humidity.tick_params(
+                axis="y",
+                right=True,
+                labelright=True,
+                colors=self._humidity_plot_color(),
+            )
 
     def _apply_axis_limits(self) -> None:
         temperature_values = [
@@ -1758,10 +2148,15 @@ class SensorDataViewerApp:
     def _should_show_aggregation_dropdown(self) -> bool:
         return self.display_mode != "detailed" and len(self._available_aggregation_modes()) > 1
 
-    def _update_navigation_state(self) -> None:
-        enabled = not (self.time_mode == "all" or self.selected_date is None)
-        for button in (self.prev_button, self.next_button):
-            button.set_enabled(enabled)
+    def update_navigation_button_states(self) -> None:
+        previous_window = self.get_adjacent_time_window(-1)
+        next_window = self.get_adjacent_time_window(1)
+        self.prev_button.set_enabled(
+            previous_window is not None and self.time_window_has_data(*previous_window)
+        )
+        self.next_button.set_enabled(
+            next_window is not None and self.time_window_has_data(*next_window)
+        )
 
     def _create_roundish_button(self, parent: tk.Widget, text: str, command) -> DarkControlButton:
         return DarkControlButton(

@@ -5,6 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+TemperatureScale = tuple[tuple[float, str], ...]
+
+DEFAULT_TEMPERATURE_SCALE: TemperatureScale = (
+    (-15.0, "#3B0066"),
+    (-5.0, "#5A3FD1"),
+    (0.0, "#0057B8"),
+    (10.0, "#22B8CF"),
+    (18.0, "#2FB344"),
+    (22.0, "#A3D900"),
+    (26.0, "#FFD43B"),
+    (30.0, "#F76707"),
+    (35.0, "#E03131"),
+    (40.0, "#C2255C"),
+)
+
+
 @dataclass(frozen=True)
 class Theme:
     name: str
@@ -45,6 +61,8 @@ class Theme:
     temperature_alt: str
     humidity: str
     humidity_alt: str
+    humidity_alt_for_temperature_scale: str
+    temperature_scale: TemperatureScale
 
     # Feedback
     error: str
@@ -83,7 +101,9 @@ THEMES: dict[str, Theme] = {
         temperature="#f59e0b",
         temperature_alt="#fcd34d",
         humidity="#2489ff",
-        humidity_alt="#67e8f9",
+        humidity_alt="#7bb8ff",
+        humidity_alt_for_temperature_scale="#67e8f9",
+        temperature_scale=DEFAULT_TEMPERATURE_SCALE,
         error="#ef4444",
         warning="#f59e0b",
         success="#22c55e",
@@ -119,6 +139,8 @@ THEMES: dict[str, Theme] = {
         temperature_alt="#ffe08a",
         humidity="#39a6ff",
         humidity_alt="#7cddff",
+        humidity_alt_for_temperature_scale="#7cddff",
+        temperature_scale=DEFAULT_TEMPERATURE_SCALE,
         error="#ff5d68",
         warning="#ffba4c",
         success="#4ade80",
@@ -127,6 +149,10 @@ THEMES: dict[str, Theme] = {
 
 # Change this single value to switch the application theme.
 ACTIVE_THEME = "dark_default"
+
+# Defaults for display options that are intentionally kept out of the main UI.
+DEFAULT_USE_TEMPERATURE_COLORS = False
+DEFAULT_SHOW_DAY_NIGHT_BACKGROUND = False
 
 
 def get_theme(name: str | None = None) -> Theme:
