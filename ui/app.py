@@ -350,22 +350,46 @@ class DarkDropdown(tk.Frame):
 
     def _toggle_popup(self, _event: tk.Event | None = None) -> None:
         if self.popup is not None and self.popup.winfo_exists():
-            self.popup.destroy()
-            self.popup = None
+            self._close_popup()
             return
 
-        self.popup = tk.Toplevel(self)
-        self.popup.overrideredirect(True)
-        self.popup.configure(bg=self.colors["border"])
-        self.popup.geometry(f"+{self.winfo_rootx()}+{self.winfo_rooty() + self.winfo_height() + 4}")
-        self.popup.bind("<FocusOut>", lambda _event: self._close_popup())
+        self.update_idletasks()
+        root = self.winfo_toplevel()
+        root.update_idletasks()
+
+        popup = tk.Toplevel(root)
+        popup.overrideredirect(True)
+        popup.transient(root)
+        popup.configure(bg=self.colors["border"])
+        self.popup = popup
+
+        body = tk.Frame(popup, bg=self.colors["border"])
+        body.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+        canvas = tk.Canvas(
+            body,
+            bg=self.colors["inactive"],
+            highlightthickness=0,
+            bd=0,
+            yscrollincrement=1,
+        )
+        scrollbar = tk.Scrollbar(
+            body,
+            orient=tk.VERTICAL,
+            command=canvas.yview,
+            bg=self.colors["inactive"],
+            activebackground=self.colors["hover"],
+            troughcolor=self.colors["border"],
+            highlightthickness=0,
+            bd=0,
+        )
+        options_frame = tk.Frame(canvas, bg=self.colors["inactive"])
+        canvas_window = canvas.create_window((0, 0), window=options_frame, anchor=tk.NW)
 
         for value, label in self.options:
             item = tk.Label(
-                self.popup,
+                options_frame,
                 text=label,
                 anchor=tk.W,
-                width=max(13, len(label) + 2),
                 padx=12,
                 pady=8,
                 bg=self.colors["active"] if value == self.selected else self.colors["inactive"],
@@ -380,17 +404,87 @@ class DarkDropdown(tk.Frame):
             ))
             item.bind("<ButtonRelease-1>", lambda _event, item_value=value: self._select(item_value))
 
-        self.popup.focus_force()
+        def sync_scroll_region(_event: tk.Event | None = None) -> None:
+            canvas.configure(scrollregion=canvas.bbox(tk.ALL))
+
+        def fit_options_frame(event: tk.Event) -> None:
+            canvas.itemconfigure(canvas_window, width=event.width)
+
+        def scroll_options(event: tk.Event) -> str:
+            if event.delta:
+                canvas.yview_scroll(int(-event.delta / 120), "units")
+            return "break"
+
+        options_frame.bind("<Configure>", sync_scroll_region)
+        canvas.bind("<Configure>", fit_options_frame)
+        canvas.bind("<MouseWheel>", scroll_options)
+        canvas.bind("<Button-4>", lambda _event: canvas.yview_scroll(-1, "units"))
+        canvas.bind("<Button-5>", lambda _event: canvas.yview_scroll(1, "units"))
+
+        popup.update_idletasks()
+        item_height = max(1, options_frame.winfo_reqheight() // max(1, len(self.options)))
+        content_height = options_frame.winfo_reqheight()
+        popup_width = max(self.winfo_width(), options_frame.winfo_reqwidth())
+
+        margin = 4
+        anchor_x = self.winfo_rootx()
+        anchor_top = self.winfo_rooty()
+        anchor_bottom = anchor_top + self.winfo_height()
+        root_top = root.winfo_rooty()
+        root_bottom = root_top + root.winfo_height()
+        screen_left = 0
+        screen_top = 0
+        screen_bottom = self.winfo_screenheight()
+        screen_width = self.winfo_screenwidth()
+        lower_limit = min(root_bottom, screen_bottom)
+        upper_limit = max(root_top, screen_top)
+        available_below = max(0, lower_limit - anchor_bottom - margin)
+        available_above = max(0, anchor_top - upper_limit - margin)
+
+        if content_height <= available_below:
+            open_upward = False
+            available_height = available_below
+        elif content_height <= available_above:
+            open_upward = True
+            available_height = available_above
+        else:
+            open_upward = available_above > available_below
+            available_height = max(available_above, available_below)
+
+        popup_height = max(item_height, min(content_height, available_height))
+        needs_scroll = content_height > popup_height
+        canvas.configure(width=popup_width, height=popup_height)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        if needs_scroll:
+            scrollbar.configure(command=canvas.yview)
+            canvas.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        max_x = max(screen_left, screen_width - popup_width)
+        popup_x = min(max(anchor_x, screen_left), max_x)
+        popup_y = anchor_top - popup_height - margin if open_upward else anchor_bottom + margin
+        popup_y = max(screen_top, min(popup_y, screen_bottom - popup_height))
+        popup.geometry(f"{popup_width}x{popup_height}+{popup_x}+{popup_y}")
+        popup.bind("<FocusOut>", lambda _event: self._close_popup())
+        popup.focus_set()
 
     def _select(self, value: str) -> None:
         self.set_selected(value)
-        self._close_popup()
-        self.command(value)
+        self._close_popup(restore_focus=False)
+        root = self.winfo_toplevel()
+        root.focus_set()
+        root.after_idle(self._apply_selection, value)
 
-    def _close_popup(self) -> None:
+    def _apply_selection(self, value: str) -> None:
+        self.command(value)
+        self.winfo_toplevel().update_idletasks()
+
+    def _close_popup(self, restore_focus: bool = True) -> None:
         if self.popup is not None and self.popup.winfo_exists():
             self.popup.destroy()
         self.popup = None
+        if restore_focus:
+            self.winfo_toplevel().after_idle(self.winfo_toplevel().focus_set)
 
     def _set_bg(self, color: str) -> None:
         self.label.configure(bg=color)
@@ -702,6 +796,7 @@ class SensorDataViewerApp:
         window = tk.Toplevel(self.root)
         window.title("Einstellungen")
         window.configure(bg=self.bg)
+        window.withdraw()
         window.geometry("360x190")
         window.minsize(320, 170)
         window.resizable(False, False)
@@ -738,6 +833,19 @@ class SensorDataViewerApp:
             self.on_setting_changed,
             colors=self.button_colors,
         ).pack(fill=tk.X, padx=8, pady=(0, 8))
+
+        self.root.update_idletasks()
+        window.update_idletasks()
+        root_x = self.root.winfo_rootx()
+        root_y = self.root.winfo_rooty()
+        root_width = self.root.winfo_width()
+        root_height = self.root.winfo_height()
+        window_width = max(360, window.winfo_width())
+        window_height = max(190, window.winfo_height())
+        settings_x = root_x + max(0, (root_width - window_width) // 2)
+        settings_y = root_y + max(0, (root_height - window_height) // 2)
+        window.geometry(f"{window_width}x{window_height}+{settings_x}+{settings_y}")
+        window.deiconify()
         window.lift()
         window.focus_set()
 
