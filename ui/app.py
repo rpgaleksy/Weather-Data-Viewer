@@ -25,9 +25,9 @@ except ImportError:  # Keep the fixed-time fallback usable without optional depe
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.collections import LineCollection
-from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter, date2num
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 
 from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
 from sensor_data.themes import (
@@ -291,6 +291,8 @@ class DarkControlButton(tk.Frame):
 
 
 class DarkDropdown(tk.Frame):
+    _active_dropdown: "DarkDropdown | None" = None
+
     def __init__(
         self,
         parent: tk.Widget,
@@ -353,15 +355,26 @@ class DarkDropdown(tk.Frame):
             self._close_popup()
             return
 
+        DarkDropdown.close_all_popups()
+        self._open_dropdown()
+
+    @classmethod
+    def close_all_popups(cls) -> None:
+        if cls._active_dropdown is not None:
+            cls._active_dropdown._close_popup(restore_focus=False)
+
+    def _open_dropdown(self) -> None:
         self.update_idletasks()
         root = self.winfo_toplevel()
         root.update_idletasks()
 
         popup = tk.Toplevel(root)
+        popup.withdraw()
         popup.overrideredirect(True)
         popup.transient(root)
         popup.configure(bg=self.colors["border"])
         self.popup = popup
+        DarkDropdown._active_dropdown = self
 
         body = tk.Frame(popup, bg=self.colors["border"])
         body.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
@@ -426,21 +439,61 @@ class DarkDropdown(tk.Frame):
         content_height = options_frame.winfo_reqheight()
         popup_width = max(self.winfo_width(), options_frame.winfo_reqwidth())
 
-        margin = 4
+        popup_x, popup_y, popup_width, popup_height = self.safe_popup_geometry(
+            popup_width,
+            content_height,
+            item_height,
+        )
+        needs_scroll = content_height > popup_height
+        scrollbar_width = scrollbar.winfo_reqwidth() if needs_scroll else 0
+        canvas.configure(width=max(1, popup_width - scrollbar_width), height=popup_height)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        if needs_scroll:
+            scrollbar.configure(command=canvas.yview)
+            canvas.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        popup.geometry(f"{popup_width}x{popup_height}+{popup_x}+{popup_y}")
+        popup.bind("<FocusOut>", lambda _event: self._close_popup())
+        popup.bind("<Escape>", self._on_popup_escape)
+        popup.protocol("WM_DELETE_WINDOW", self._close_popup)
+        popup.deiconify()
+        popup.focus_set()
+
+    def safe_popup_geometry(
+        self,
+        popup_width: int,
+        content_height: int,
+        item_height: int,
+    ) -> tuple[int, int, int, int]:
+        """Place a dropdown inside the current app window on any monitor."""
+        self.update_idletasks()
+        root = self.winfo_toplevel()
+        root.update_idletasks()
+
         anchor_x = self.winfo_rootx()
         anchor_top = self.winfo_rooty()
         anchor_bottom = anchor_top + self.winfo_height()
-        root_top = root.winfo_rooty()
-        root_bottom = root_top + root.winfo_height()
-        screen_left = 0
-        screen_top = 0
-        screen_bottom = self.winfo_screenheight()
+        root_x = root.winfo_rootx()
+        root_y = root.winfo_rooty()
+        root_width = root.winfo_width()
+        root_height = root.winfo_height()
         screen_width = self.winfo_screenwidth()
-        lower_limit = min(root_bottom, screen_bottom)
-        upper_limit = max(root_top, screen_top)
-        available_below = max(0, lower_limit - anchor_bottom - margin)
-        available_above = max(0, anchor_top - upper_limit - margin)
+        screen_height = self.winfo_screenheight()
 
+        # Root coordinates already belong to the monitor that contains the app window.
+        # Clamping against this rectangle avoids invalid assumptions about virtual-screen origins.
+        visible_width = max(1, min(root_width, screen_width))
+        visible_height = max(1, min(root_height, screen_height))
+        visible_left = root_x
+        visible_top = root_y
+        visible_right = visible_left + visible_width
+        visible_bottom = visible_top + visible_height
+        margin = 4
+
+        popup_width = max(1, min(popup_width, visible_width))
+        available_below = max(0, visible_bottom - anchor_bottom - margin)
+        available_above = max(0, anchor_top - visible_top - margin)
         if content_height <= available_below:
             open_upward = False
             available_height = available_below
@@ -451,22 +504,15 @@ class DarkDropdown(tk.Frame):
             open_upward = available_above > available_below
             available_height = max(available_above, available_below)
 
-        popup_height = max(item_height, min(content_height, available_height))
-        needs_scroll = content_height > popup_height
-        canvas.configure(width=popup_width, height=popup_height)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        if needs_scroll:
-            scrollbar.configure(command=canvas.yview)
-            canvas.configure(yscrollcommand=scrollbar.set)
-            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
-        max_x = max(screen_left, screen_width - popup_width)
-        popup_x = min(max(anchor_x, screen_left), max_x)
+        popup_height = max(1, min(content_height, max(item_height, available_height)))
+        popup_x = min(max(anchor_x, visible_left), visible_right - popup_width)
         popup_y = anchor_top - popup_height - margin if open_upward else anchor_bottom + margin
-        popup_y = max(screen_top, min(popup_y, screen_bottom - popup_height))
-        popup.geometry(f"{popup_width}x{popup_height}+{popup_x}+{popup_y}")
-        popup.bind("<FocusOut>", lambda _event: self._close_popup())
-        popup.focus_set()
+        popup_y = min(max(popup_y, visible_top), visible_bottom - popup_height)
+        return popup_x, popup_y, popup_width, popup_height
+
+    def _on_popup_escape(self, _event: tk.Event) -> str:
+        self._close_popup()
+        return "break"
 
     def _select(self, value: str) -> None:
         self.set_selected(value)
@@ -483,6 +529,8 @@ class DarkDropdown(tk.Frame):
         if self.popup is not None and self.popup.winfo_exists():
             self.popup.destroy()
         self.popup = None
+        if DarkDropdown._active_dropdown is self:
+            DarkDropdown._active_dropdown = None
         if restore_focus:
             self.winfo_toplevel().after_idle(self.winfo_toplevel().focus_set)
 
@@ -1498,7 +1546,7 @@ class SensorDataViewerApp:
         points: list[tuple[datetime, float, float]],
         width_days: float,
     ) -> None:
-        """Draw Min/Max range bars with a temperature-dependent vertical gradient."""
+        """Draw Min/Max bars from scale-colored temperature segments."""
         for position, minimum, maximum in points:
             x_position = date2num(position)
             if minimum == maximum:
@@ -1513,27 +1561,23 @@ class SensorDataViewerApp:
                 )
                 continue
 
-            color_map = LinearSegmentedColormap.from_list(
-                "temperature_range",
-                [self._temperature_color(minimum), self._temperature_color(maximum)],
-            )
-            gradient = [[index / 255] for index in range(256)]
-            axis.imshow(
-                gradient,
-                extent=(
-                    x_position - width_days / 2,
-                    x_position + width_days / 2,
-                    minimum,
-                    maximum,
-                ),
-                origin="lower",
-                aspect="auto",
-                interpolation="bilinear",
-                cmap=color_map,
-                vmin=0,
-                vmax=1,
-                zorder=2,
-            )
+            segment_count = max(50, min(160, int(abs(maximum - minimum) * 8)))
+            segment_height = (maximum - minimum) / segment_count
+            for index in range(segment_count):
+                segment_start = minimum + index * segment_height
+                segment_end = segment_start + segment_height
+                segment_temperature = (segment_start + segment_end) / 2
+                axis.add_patch(
+                    Rectangle(
+                        (x_position - width_days / 2, segment_start),
+                        width_days,
+                        segment_height,
+                        facecolor=self._temperature_color(segment_temperature),
+                        edgecolor="none",
+                        linewidth=0,
+                        zorder=2,
+                    )
+                )
 
     def _plot_detailed(self, records: list[SensorMeasurement]) -> None:
         timestamps = [self._to_location_datetime(record.timestamp) for record in records]
