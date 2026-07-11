@@ -26,7 +26,7 @@ except ImportError:  # Keep the fixed-time fallback usable without optional depe
     sun = None
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.collections import LineCollection
+from matplotlib.collections import LineCollection, PatchCollection
 from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter, date2num
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
@@ -149,6 +149,19 @@ def temperature_to_color(temp_c: float, scale: TemperatureScale) -> str:
             return interpolate_color(lower_color, upper_color, ratio)
 
     return scale[-1][1]
+
+
+def downsample_for_plot(df: pd.DataFrame, max_points: int) -> pd.DataFrame:
+    """Evenly sample a time-sorted frame while preserving both time-range endpoints."""
+    if len(df) <= max_points or max_points < 2:
+        return df
+
+    last_index = len(df) - 1
+    positions = {
+        round(step * last_index / (max_points - 1))
+        for step in range(max_points)
+    }
+    return df.iloc[sorted(positions)]
 
 
 class DarkControlButton(tk.Frame):
@@ -1624,48 +1637,66 @@ class SensorDataViewerApp:
         width_days: float,
     ) -> None:
         """Draw Min/Max bars from scale-colored temperature segments."""
+        patches: list[Rectangle] = []
+        colors: list[str] = []
+        single_positions: list[datetime] = []
+        single_values: list[float] = []
+        single_colors: list[str] = []
+        if len(points) <= 24:
+            segment_count = 50
+        elif len(points) <= 90:
+            segment_count = 25
+        else:
+            segment_count = 15
+
         for position, minimum, maximum in points:
             x_position = date2num(position)
             if minimum == maximum:
-                axis.scatter(
-                    [position],
-                    [minimum],
-                    c=[self._temperature_color(minimum)],
-                    marker="s",
-                    s=width_days * 600,
-                    linewidths=0,
-                    zorder=3,
-                )
+                single_positions.append(position)
+                single_values.append(minimum)
+                single_colors.append(self._temperature_color(minimum))
                 continue
 
-            segment_count = max(50, min(160, int(abs(maximum - minimum) * 8)))
             segment_height = (maximum - minimum) / segment_count
             for index in range(segment_count):
                 segment_start = minimum + index * segment_height
                 segment_end = segment_start + segment_height
                 segment_temperature = (segment_start + segment_end) / 2
-                axis.add_patch(
+                patches.append(
                     Rectangle(
                         (x_position - width_days / 2, segment_start),
                         width_days,
                         segment_height,
-                        facecolor=self._temperature_color(segment_temperature),
-                        edgecolor="none",
-                        linewidth=0,
-                        zorder=2,
                     )
                 )
+                colors.append(self._temperature_color(segment_temperature))
+
+        if patches:
+            axis.add_collection(
+                PatchCollection(
+                    patches,
+                    facecolor=colors,
+                    edgecolor="none",
+                    linewidth=0,
+                    zorder=2,
+                )
+            )
+        if single_positions:
+            axis.scatter(
+                single_positions,
+                single_values,
+                c=single_colors,
+                marker="s",
+                s=width_days * 600,
+                linewidths=0,
+                zorder=3,
+            )
 
     def _plot_detailed(self, records: list[SensorMeasurement]) -> None:
-        timestamps = [self._to_location_datetime(record.timestamp) for record in records]
-        temperatures = [
-            record.temperature_c if record.temperature_c is not None else float("nan")
-            for record in records
-        ]
-        humidities = [
-            record.humidity_percent if record.humidity_percent is not None else float("nan")
-            for record in records
-        ]
+        frame = self._detail_frame_for_plot(records)
+        timestamps = [self._to_location_datetime(timestamp) for timestamp in frame.index]
+        temperatures = frame["temperature_c"].tolist()
+        humidities = frame["humidity_percent"].tolist()
 
         if self.data_mode in {"temperature", "both"}:
             if self._uses_temperature_colors():
@@ -2510,16 +2541,35 @@ class SensorDataViewerApp:
         ).pack(side=tk.LEFT, padx=(0, 10), pady=8)
         return chip
 
-    def _filtered_records(self) -> list[SensorMeasurement]:
+    def _current_records_frame(self) -> pd.DataFrame:
         if self.time_mode == "all":
-            return self.all_records
+            return self.records_frame
 
         start, end = self.get_current_time_window()
         if start is None or end is None or self.records_frame.empty:
-            return []
+            return self.records_frame.iloc[0:0]
 
         end_inclusive = pd.Timestamp(end) - pd.Timedelta(nanoseconds=1)
-        return self.records_frame.loc[pd.Timestamp(start):end_inclusive, "record"].tolist()
+        return self.records_frame.loc[pd.Timestamp(start):end_inclusive]
+
+    def _detail_max_points(self) -> int:
+        canvas_width = max(1, self.canvas.get_tk_widget().winfo_width())
+        width_based_limit = min(5000, max(3000, canvas_width * 3))
+        if self.time_mode in {"day", "week"}:
+            return max(4500, width_based_limit)
+        return width_based_limit
+
+    def _detail_frame_for_plot(self, records: list[SensorMeasurement]) -> pd.DataFrame:
+        if not self.records_frame.empty:
+            frame = self._current_records_frame()
+        else:
+            frame = self._build_records_frame(records)
+        return downsample_for_plot(frame, self._detail_max_points())
+
+    def _filtered_records(self) -> list[SensorMeasurement]:
+        if self.records_frame.empty:
+            return self.all_records if self.time_mode == "all" else []
+        return self._current_records_frame()["record"].tolist()
 
     def _format_time_range_chip(self) -> str:
         if self.time_mode == "all":
