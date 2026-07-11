@@ -482,10 +482,11 @@ class DarkDropdown(tk.Frame):
             scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         popup.geometry(f"{popup_width}x{popup_height}+{popup_x}+{popup_y}")
-        popup.bind("<FocusOut>", lambda _event: self._close_popup())
+        popup.bind("<FocusOut>", lambda _event: popup.after_idle(self._close_if_focus_lost))
         popup.bind("<Escape>", self._on_popup_escape)
         popup.protocol("WM_DELETE_WINDOW", self._close_popup)
         popup.deiconify()
+        popup.lift()
         popup.focus_set()
 
     def safe_popup_geometry(
@@ -494,35 +495,75 @@ class DarkDropdown(tk.Frame):
         content_height: int,
         item_height: int,
     ) -> tuple[int, int, int, int]:
-        """Place a dropdown inside the current app window on any monitor."""
-        self.update_idletasks()
+        """Place a dropdown in the owning app window, including virtual desktops."""
+        root_left, root_top, root_width, root_height = self.get_parent_window_screen_rect()
+        anchor_left, anchor_top, _anchor_width, anchor_height = self.get_widget_screen_rect(self)
+        prefer_up = anchor_top + anchor_height / 2 >= root_top + root_height * 0.6
+        return self.calculate_dropdown_position(
+            anchor_left,
+            anchor_top,
+            anchor_height,
+            root_left,
+            root_top,
+            root_width,
+            root_height,
+            popup_width,
+            content_height,
+            item_height,
+            prefer_up=prefer_up,
+        )
+
+    def get_widget_screen_rect(self, widget: tk.Widget) -> tuple[int, int, int, int]:
+        """Return a widget rectangle in Tk's virtual desktop coordinate system."""
+        widget.update_idletasks()
+        return (
+            widget.winfo_rootx(),
+            widget.winfo_rooty(),
+            max(1, widget.winfo_width()),
+            max(1, widget.winfo_height()),
+        )
+
+    def get_parent_window_screen_rect(self) -> tuple[int, int, int, int]:
+        """Return the owning Toplevel rectangle without assuming a primary monitor."""
         root = self.winfo_toplevel()
         root.update_idletasks()
+        return (
+            root.winfo_rootx(),
+            root.winfo_rooty(),
+            max(1, root.winfo_width()),
+            max(1, root.winfo_height()),
+        )
 
-        anchor_x = self.winfo_rootx()
-        anchor_top = self.winfo_rooty()
-        anchor_bottom = anchor_top + self.winfo_height()
-        root_x = root.winfo_rootx()
-        root_y = root.winfo_rooty()
-        root_width = root.winfo_width()
-        root_height = root.winfo_height()
-        screen_width = self.winfo_screenwidth()
-        screen_height = self.winfo_screenheight()
-
-        # Root coordinates already belong to the monitor that contains the app window.
-        # Clamping against this rectangle avoids invalid assumptions about virtual-screen origins.
-        visible_width = max(1, min(root_width, screen_width))
-        visible_height = max(1, min(root_height, screen_height))
-        visible_left = root_x
-        visible_top = root_y
-        visible_right = visible_left + visible_width
-        visible_bottom = visible_top + visible_height
+    def calculate_dropdown_position(
+        self,
+        anchor_left: int,
+        anchor_top: int,
+        anchor_height: int,
+        parent_left: int,
+        parent_top: int,
+        parent_width: int,
+        parent_height: int,
+        popup_width: int,
+        content_height: int,
+        item_height: int,
+        *,
+        prefer_up: bool,
+    ) -> tuple[int, int, int, int]:
+        """Choose a drop-down or drop-up position relative to the anchor widget."""
         margin = 4
+        parent_right = parent_left + parent_width
+        parent_bottom = parent_top + parent_height
+        popup_width = max(1, min(popup_width, max(1, parent_width - margin * 2)))
 
-        popup_width = max(1, min(popup_width, visible_width))
-        available_below = max(0, visible_bottom - anchor_bottom - margin)
-        available_above = max(0, anchor_top - visible_top - margin)
-        if content_height <= available_below:
+        anchor_bottom = anchor_top + anchor_height
+        available_below = max(0, parent_bottom - anchor_bottom - margin)
+        available_above = max(0, anchor_top - parent_top - margin)
+        minimum_height = min(content_height, max(1, item_height))
+
+        if prefer_up and available_above >= minimum_height:
+            open_upward = True
+            available_height = available_above
+        elif content_height <= available_below:
             open_upward = False
             available_height = available_below
         elif content_height <= available_above:
@@ -532,15 +573,22 @@ class DarkDropdown(tk.Frame):
             open_upward = available_above > available_below
             available_height = max(available_above, available_below)
 
-        popup_height = max(1, min(content_height, max(item_height, available_height)))
-        popup_x = min(max(anchor_x, visible_left), visible_right - popup_width)
+        popup_height = max(1, min(content_height, max(minimum_height, available_height)))
+        popup_x = min(max(anchor_left, parent_left + margin), parent_right - popup_width - margin)
         popup_y = anchor_top - popup_height - margin if open_upward else anchor_bottom + margin
-        popup_y = min(max(popup_y, visible_top), visible_bottom - popup_height)
-        return popup_x, popup_y, popup_width, popup_height
+        popup_y = min(max(popup_y, parent_top + margin), parent_bottom - popup_height - margin)
+        return int(popup_x), int(popup_y), popup_width, popup_height
 
     def _on_popup_escape(self, _event: tk.Event) -> str:
         self._close_popup()
         return "break"
+
+    def _close_if_focus_lost(self) -> None:
+        if self.popup is None or not self.popup.winfo_exists():
+            return
+        focused_widget = self.popup.focus_displayof()
+        if focused_widget is None or focused_widget.winfo_toplevel() is not self.popup:
+            self._close_popup()
 
     def _select(self, value: str) -> None:
         self.set_selected(value)
@@ -1608,6 +1656,8 @@ class SensorDataViewerApp:
         self._configure_value_axes()
 
         if records:
+            # Set the datetime transform before deriving screen-relative marker sizes.
+            self._apply_x_limits(records)
             temperature_mode = self.temperature_display_mode
             humidity_mode = self._effective_humidity_display_mode()
             active_modes = self._active_display_modes()
@@ -1623,7 +1673,6 @@ class SensorDataViewerApp:
                 self._plot_humidity_display(humidity_mode, records, aggregates)
 
             self._apply_axis_limits()
-            self._apply_x_limits(records)
             self._configure_x_axis_for_display()
             self._add_day_night_background_for_records(records)
         else:
@@ -1948,6 +1997,7 @@ class SensorDataViewerApp:
                 median_key,
                 geometry["temperature_offset"],
                 self.temperature_color,
+                geometry["bar_width_days"] * width_scale,
                 temperature_colored=self._uses_temperature_colors(),
             )
 
@@ -1986,6 +2036,7 @@ class SensorDataViewerApp:
                 median_key,
                 geometry["humidity_offset"],
                 color,
+                geometry["bar_width_days"] * width_scale,
             )
 
     def _plot_temperature_minmax_median(self, aggregates: list[dict[str, object]]) -> None:
@@ -2015,6 +2066,7 @@ class SensorDataViewerApp:
             "temperature_median",
             geometry["temperature_offset"],
             self.temperature_color,
+            bar_width,
             temperature_colored=self._uses_temperature_colors(),
         )
 
@@ -2045,6 +2097,7 @@ class SensorDataViewerApp:
             "humidity_median",
             geometry["humidity_offset"],
             color,
+            bar_width,
         )
 
     def _plot_range_extrema_markers(
@@ -2098,6 +2151,7 @@ class SensorDataViewerApp:
         median_key: str,
         offset: timedelta,
         color: str,
+        bar_width_days: float,
         *,
         temperature_colored: bool = False,
     ) -> None:
@@ -2118,11 +2172,29 @@ class SensorDataViewerApp:
             [value for _position, value in points],
             c=face_colors,
             marker=self.theme.percentile_median_marker,
-            s=38,
+            s=self.bar_width_to_marker_size(axis, bar_width_days),
             edgecolors=[lighten_color(face_color) for face_color in face_colors],
             linewidths=0.9,
             zorder=4,
         )
+
+    def data_width_to_pixels(self, axis, width_days: float) -> float:
+        """Convert a datetime-axis width in days to its current display width."""
+        if width_days <= 0:
+            return 0.0
+
+        x_minimum, x_maximum = axis.get_xlim()
+        center = (x_minimum + x_maximum) / 2
+        left = axis.transData.transform((center - width_days / 2, 0))[0]
+        right = axis.transData.transform((center + width_days / 2, 0))[0]
+        return abs(float(right - left))
+
+    def bar_width_to_marker_size(self, axis, bar_width_days: float) -> float:
+        """Return a scatter area scaled to the rendered width of a range bar."""
+        width_pixels = self.data_width_to_pixels(axis, bar_width_days)
+        diameter_pixels = min(18.0, max(4.5, width_pixels * 0.56))
+        diameter_points = diameter_pixels * 72.0 / axis.figure.dpi
+        return diameter_points ** 2
 
     def _plot_detailed(self, records: list[SensorMeasurement]) -> None:
         frame = self._detail_frame_for_plot(records)
