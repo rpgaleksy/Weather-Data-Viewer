@@ -559,7 +559,8 @@ class SensorDataViewerApp:
         }
         self.axis_limit_entries: dict[str, tk.Entry] = {}
         self.location_entry: tk.Entry | None = None
-        self.config_popup: tk.Toplevel | None = None
+        self.settings_window: tk.Toplevel | None = None
+        self._settings_redraw_pending = False
         self.display_dropdown: DarkDropdown | None = None
         self.aggregation_dropdown: DarkDropdown | None = None
         self.chip_widgets: list[tk.Frame] = []
@@ -679,7 +680,7 @@ class SensorDataViewerApp:
         self.config_button = DarkControlButton(
             location_frame,
             text="⚙",
-            command=self._toggle_config_menu,
+            command=self.open_settings_window,
             width=3,
             padx=7,
             pady=7,
@@ -688,53 +689,71 @@ class SensorDataViewerApp:
         )
         self.config_button.pack(side=tk.LEFT, padx=(8, 0))
 
-    def _toggle_config_menu(self) -> None:
-        if self.config_popup is not None and self.config_popup.winfo_exists():
-            self._close_config_menu()
+    def open_settings_window(self) -> None:
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self.settings_window.deiconify()
+            self.settings_window.lift()
+            self.settings_window.focus_set()
             return
 
-        popup = tk.Toplevel(self.root)
-        popup.overrideredirect(True)
-        popup.configure(bg=self.panel_border)
-        popup.geometry(
-            f"+{self.config_button.winfo_rootx() - 220 + self.config_button.winfo_width()}"
-            f"+{self.config_button.winfo_rooty() + self.config_button.winfo_height() + 4}"
-        )
-        popup.bind("<FocusOut>", lambda _event: self._close_config_menu())
-        self.config_popup = popup
+        self.create_settings_window()
 
-        menu = tk.Frame(popup, bg=self.control_bg)
-        menu.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+    def create_settings_window(self) -> None:
+        window = tk.Toplevel(self.root)
+        window.title("Einstellungen")
+        window.configure(bg=self.bg)
+        window.geometry("360x190")
+        window.minsize(320, 170)
+        window.resizable(False, False)
+        window.transient(self.root)
+        window.protocol("WM_DELETE_WINDOW", self._close_settings_window)
+        self.settings_window = window
+
+        panel = tk.Frame(
+            window,
+            bg=self.panel_bg,
+            highlightthickness=1,
+            highlightbackground=self.panel_border,
+        )
+        panel.pack(fill=tk.BOTH, expand=True, padx=14, pady=14)
         tk.Label(
-            menu,
+            panel,
             text="Anzeige",
-            bg=self.control_bg,
+            bg=self.panel_bg,
             fg=self.muted,
-            font=("Arial", 10),
+            font=("Arial", 11, "bold"),
             anchor=tk.W,
-        ).pack(fill=tk.X, padx=12, pady=(10, 4))
+        ).pack(fill=tk.X, padx=12, pady=(12, 6))
         DarkMenuToggle(
-            menu,
+            panel,
             "Temperaturfarben verwenden",
             self.use_temperature_colors_var,
-            self._on_display_config_changed,
+            self.on_setting_changed,
             colors=self.button_colors,
-        ).pack(fill=tk.X, padx=4, pady=(0, 2))
+        ).pack(fill=tk.X, padx=8, pady=(0, 4))
         DarkMenuToggle(
-            menu,
+            panel,
             "Tag/Nacht-Hintergrund",
             self.show_day_night_background_var,
-            self._on_display_config_changed,
+            self.on_setting_changed,
             colors=self.button_colors,
-        ).pack(fill=tk.X, padx=4, pady=(0, 4))
-        popup.focus_force()
+        ).pack(fill=tk.X, padx=8, pady=(0, 8))
+        window.lift()
+        window.focus_set()
 
-    def _close_config_menu(self) -> None:
-        if self.config_popup is not None and self.config_popup.winfo_exists():
-            self.config_popup.destroy()
-        self.config_popup = None
+    def _close_settings_window(self) -> None:
+        if self.settings_window is not None and self.settings_window.winfo_exists():
+            self.settings_window.destroy()
+        self.settings_window = None
 
-    def _on_display_config_changed(self) -> None:
+    def on_setting_changed(self) -> None:
+        if self._settings_redraw_pending:
+            return
+        self._settings_redraw_pending = True
+        self.root.after_idle(self._redraw_after_setting_change)
+
+    def _redraw_after_setting_change(self) -> None:
+        self._settings_redraw_pending = False
         self.update_plot()
 
     def create_time_control_bar(self) -> None:
