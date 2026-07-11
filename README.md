@@ -25,7 +25,29 @@ python main.py beispiel.csv
 python main.py /pfad/zum/csv-ordner
 ```
 
-Die Oberfläche zeigt Temperatur und Luftfeuchtigkeit gemeinsam über die gesamte Zeit. Temperatur und Feuchtigkeit verwenden zwei getrennte Y-Achsen. Die Matplotlib-Toolbar bietet Zoom und Pan.
+Die Oberfläche zeigt Temperatur und Luftfeuchtigkeit gemeinsam über die gesamte Zeit. Temperatur und Feuchtigkeit verwenden zwei getrennte Y-Achsen.
+
+## Themes
+
+Alle UI- und Plot-Farben liegen zentral in `sensor_data/themes.py`. Das aktive Theme wird dort über eine einzelne Variable gewählt:
+
+```python
+ACTIVE_THEME = "dark_default"
+```
+
+Neben `dark_default` steht `dark_blue` als zweites Beispiel bereit. Für ein neues Theme kann ein bestehendes Theme kopiert oder gezielt abgewandelt werden:
+
+```python
+from dataclasses import replace
+
+THEMES["my_theme"] = replace(
+    THEMES["dark_default"],
+    name="my_theme",
+    button_active="#16a34a",
+)
+```
+
+Danach `ACTIVE_THEME = "my_theme"` setzen. Die Dateneinlesung und Plotlogik werden dadurch nicht beeinflusst.
 
 ## Internes Datenformat
 

@@ -27,6 +27,7 @@ from matplotlib.dates import AutoDateFormatter, AutoDateLocator, DateFormatter, 
 from matplotlib.figure import Figure
 
 from sensor_data import ParseResult, SensorMeasurement, load_sensor_csv
+from sensor_data.themes import get_theme
 
 
 TimeMode = str
@@ -374,27 +375,30 @@ class SensorDataViewerApp:
         self.root.geometry("1280x860")
         self.root.minsize(960, 720)
 
-        self.bg = "#0b1118"
-        self.panel_bg = "#111a24"
-        self.panel_border = "#243244"
-        self.control_bg = "#0f1722"
-        self.button_bg = "#18212c"
-        self.button_active = "#1f7aff"
-        self.button_hover = "#222c3a"
-        self.button_pressed = "#101923"
-        self.button_pressed_active = "#1769d9"
-        self.button_disabled = "#111827"
-        self.disabled_text = "#6b7280"
-        self.text = "#eef2f7"
-        self.muted = "#a8b2c1"
-        self.plot_night_color = "#0C1118"
-        self.plot_twilight_color = "#192432"
-        self.plot_day_color = "#344864"
+        self.theme = get_theme()
+        self.bg = self.theme.app_background
+        self.panel_bg = self.theme.panel_background
+        self.panel_border = self.theme.border
+        self.control_bg = self.theme.card_background
+        self.plot_frame_color = self.theme.plot_frame
+        self.button_bg = self.theme.button_background
+        self.button_active = self.theme.button_active
+        self.button_hover = self.theme.button_hover
+        self.button_pressed = self.theme.button_pressed
+        self.button_pressed_active = self.theme.button_active_pressed
+        self.button_disabled = self.theme.button_disabled
+        self.disabled_text = self.theme.button_disabled_text
+        self.text = self.theme.text_primary
+        self.muted = self.theme.text_secondary
+        self.status_text = self.theme.status_text
+        self.plot_night_color = self.theme.night_background
+        self.plot_twilight_color = self.theme.twilight_background
+        self.plot_day_color = self.theme.day_background
         self.default_location_timezone = "Europe/Berlin"
-        self.temperature_color = "#f59e0b"
-        self.temperature_median_color = "#fcd34d"
-        self.humidity_color = "#2489ff"
-        self.humidity_median_color = "#67e8f9"
+        self.temperature_color = self.theme.temperature
+        self.temperature_median_color = self.theme.temperature_alt
+        self.humidity_color = self.theme.humidity
+        self.humidity_median_color = self.theme.humidity_alt
         self.button_colors = {
             "active": self.button_active,
             "inactive": self.button_bg,
@@ -402,11 +406,11 @@ class SensorDataViewerApp:
             "pressed": self.button_pressed,
             "pressed_selected": self.button_pressed_active,
             "disabled": self.button_disabled,
-            "text": "#f3f4f6",
-            "selected_text": "#ffffff",
+            "text": self.theme.button_text,
+            "selected_text": self.theme.button_active_text,
             "disabled_text": self.disabled_text,
             "border": self.panel_border,
-            "hover_border": "#334155",
+            "hover_border": self.theme.button_hover_border,
         }
 
         self.current_file: Path | None = None
@@ -469,7 +473,7 @@ class SensorDataViewerApp:
         style.configure(
             "Status.TLabel",
             background=self.panel_bg,
-            foreground=self.muted,
+            foreground=self.status_text,
             padding=(10, 7),
         )
 
@@ -495,7 +499,7 @@ class SensorDataViewerApp:
         self.plot_frame = ttk.Frame(self.root, style="Plot.TFrame")
         self.plot_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=18, pady=(6, 12))
 
-        self.figure = Figure(figsize=(10, 5.2), dpi=100, facecolor=self.bg)
+        self.figure = Figure(figsize=(10, 5.2), dpi=100, facecolor=self.plot_frame_color)
         self.figure.subplots_adjust(left=0.095, right=0.905, bottom=0.15, top=0.96)
         self.axis_temperature = self.figure.add_subplot(111)
         self.axis_humidity = self.axis_temperature.twinx()
@@ -972,8 +976,8 @@ class SensorDataViewerApp:
         except ValueError as exc:
             if self.location_entry is not None:
                 self.location_entry.configure(
-                    highlightbackground="#ef4444",
-                    highlightcolor="#ef4444",
+                    highlightbackground=self.theme.error,
+                    highlightcolor=self.theme.error,
                 )
             self.status_var.set(f"Ungültiger Standort: {exc}")
             messagebox.showerror("Standort konnte nicht gesetzt werden", str(exc))
@@ -1526,7 +1530,7 @@ class SensorDataViewerApp:
         self.axis_humidity = self.axis_temperature.twinx()
 
     def _style_axes(self) -> None:
-        self.figure.patch.set_facecolor(self.bg)
+        self.figure.patch.set_facecolor(self.plot_frame_color)
         self.axis_temperature.set_facecolor(self.plot_night_color)
         self.axis_humidity.patch.set_visible(False)
 
@@ -1541,14 +1545,20 @@ class SensorDataViewerApp:
         self.axis_temperature.xaxis.set_major_formatter(formatter)
 
         for axis in (self.axis_temperature, self.axis_humidity):
-            axis.tick_params(colors=self.text)
+            axis.tick_params(colors=self.theme.tick_text)
             for spine in axis.spines.values():
-                spine.set_color("#455366")
+                spine.set_color(self.theme.axis)
 
         self.axis_temperature.tick_params(axis="y", colors=self.temperature_color)
         self.axis_humidity.tick_params(axis="y", colors=self.humidity_color)
         self.axis_temperature.set_axisbelow(True)
-        self.axis_temperature.grid(True, color="#2a3442", linestyle="--", linewidth=0.8, alpha=0.7)
+        self.axis_temperature.grid(
+            True,
+            color=self.theme.grid,
+            linestyle="--",
+            linewidth=0.8,
+            alpha=0.7,
+        )
 
     def _configure_value_axes(self) -> None:
         show_temperature = self.data_mode in {"temperature", "both"}
@@ -1683,8 +1693,8 @@ class SensorDataViewerApp:
 
     def _mark_axis_limit_invalid(self, key: str) -> None:
         self.axis_limit_entries[key].configure(
-            highlightbackground="#ef4444",
-            highlightcolor="#ef4444",
+            highlightbackground=self.theme.error,
+            highlightcolor=self.theme.error,
         )
 
     def _style_mode_buttons(self) -> None:
