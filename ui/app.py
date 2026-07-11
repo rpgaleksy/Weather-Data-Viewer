@@ -64,7 +64,6 @@ DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
     ("minmax", "Min/Max"),
     ("average", "Durchschnitt"),
     ("percentile", "Median+"),
-    ("avgmed", "AVG + Median+"),
     ("minmax_median", "Min/Max + Median+"),
 )
 
@@ -140,6 +139,14 @@ def interpolate_color(color_a: str, color_b: str, t: float) -> str:
     rgb_b = tuple(int(color_b[index:index + 2], 16) for index in (1, 3, 5))
     rgb = tuple(round(start + (end - start) * ratio) for start, end in zip(rgb_a, rgb_b))
     return "#{:02X}{:02X}{:02X}".format(*rgb)
+
+
+def lighten_color(color: str, amount: float = 0.32) -> str:
+    """Lighten a series color without turning its marker outline pure white."""
+    ratio = min(1.0, max(0.0, amount))
+    rgb = tuple(int(color[index:index + 2], 16) for index in (1, 3, 5))
+    lighter_rgb = tuple(round(value + (255 - value) * ratio) for value in rgb)
+    return "#{:02X}{:02X}{:02X}".format(*lighter_rgb)
 
 
 def temperature_to_color(temp_c: float, scale: TemperatureScale) -> str:
@@ -1779,16 +1786,6 @@ class SensorDataViewerApp:
             self._plot_temperature_range(aggregates, "temperature_min", "temperature_max")
         elif mode == "average":
             self._plot_temperature_series(aggregates, "temperature_mean")
-        elif mode == "avgmed":
-            self._plot_temperature_range(
-                aggregates,
-                "temperature_p10",
-                "temperature_p90",
-                median_key="temperature_median",
-                alpha=self.theme.percentile_band_alpha,
-                width_scale=0.9,
-            )
-            self._plot_temperature_series(aggregates, "temperature_mean")
         elif mode == "percentile":
             self._plot_temperature_range(
                 aggregates,
@@ -1799,21 +1796,7 @@ class SensorDataViewerApp:
                 width_scale=0.9,
             )
         elif mode == "minmax_median":
-            self._plot_temperature_range(
-                aggregates,
-                "temperature_min",
-                "temperature_max",
-                alpha=0.25,
-                width_scale=0.55,
-            )
-            self._plot_temperature_range(
-                aggregates,
-                "temperature_p10",
-                "temperature_p90",
-                median_key="temperature_median",
-                alpha=self.theme.percentile_band_alpha,
-                width_scale=0.9,
-            )
+            self._plot_temperature_minmax_median(aggregates)
 
     def _plot_humidity_display(
         self,
@@ -1829,16 +1812,6 @@ class SensorDataViewerApp:
             self._plot_humidity_range(aggregates, "humidity_min", "humidity_max")
         elif mode == "average":
             self._plot_humidity_series(aggregates, "humidity_mean")
-        elif mode == "avgmed":
-            self._plot_humidity_range(
-                aggregates,
-                "humidity_p10",
-                "humidity_p90",
-                median_key="humidity_median",
-                alpha=self.theme.percentile_band_alpha,
-                width_scale=0.9,
-            )
-            self._plot_humidity_series(aggregates, "humidity_mean")
         elif mode == "percentile":
             self._plot_humidity_range(
                 aggregates,
@@ -1849,21 +1822,7 @@ class SensorDataViewerApp:
                 width_scale=0.9,
             )
         elif mode == "minmax_median":
-            self._plot_humidity_range(
-                aggregates,
-                "humidity_min",
-                "humidity_max",
-                alpha=0.25,
-                width_scale=0.55,
-            )
-            self._plot_humidity_range(
-                aggregates,
-                "humidity_p10",
-                "humidity_p90",
-                median_key="humidity_median",
-                alpha=self.theme.percentile_band_alpha,
-                width_scale=0.9,
-            )
+            self._plot_humidity_minmax_median(aggregates)
 
     def _plot_temperature_detailed(self, records: list[SensorMeasurement]) -> None:
         frame = self._detail_frame_for_plot(records)
@@ -2029,6 +1988,109 @@ class SensorDataViewerApp:
                 color,
             )
 
+    def _plot_temperature_minmax_median(self, aggregates: list[dict[str, object]]) -> None:
+        """Draw the typical range first, then extrema markers and the median point."""
+        geometry = self._range_bar_geometry(aggregates)
+        bar_width = geometry["bar_width_days"] * 0.9
+        self._plot_temperature_range(
+            aggregates,
+            "temperature_p10",
+            "temperature_p90",
+            alpha=self.theme.percentile_band_alpha,
+            width_scale=0.9,
+        )
+        self._plot_range_extrema_markers(
+            self.axis_temperature,
+            aggregates,
+            "temperature_min",
+            "temperature_max",
+            geometry["temperature_offset"],
+            bar_width,
+            self.temperature_color,
+            temperature_colored=self._uses_temperature_colors(),
+        )
+        self._plot_range_medians(
+            self.axis_temperature,
+            aggregates,
+            "temperature_median",
+            geometry["temperature_offset"],
+            self.temperature_color,
+            temperature_colored=self._uses_temperature_colors(),
+        )
+
+    def _plot_humidity_minmax_median(self, aggregates: list[dict[str, object]]) -> None:
+        """Draw the humidity P10/P90 band with extrema strokes and a median point."""
+        geometry = self._range_bar_geometry(aggregates)
+        bar_width = geometry["bar_width_days"] * 0.9
+        color = self._humidity_plot_color()
+        self._plot_humidity_range(
+            aggregates,
+            "humidity_p10",
+            "humidity_p90",
+            alpha=self.theme.percentile_band_alpha,
+            width_scale=0.9,
+        )
+        self._plot_range_extrema_markers(
+            self.axis_humidity,
+            aggregates,
+            "humidity_min",
+            "humidity_max",
+            geometry["humidity_offset"],
+            bar_width,
+            color,
+        )
+        self._plot_range_medians(
+            self.axis_humidity,
+            aggregates,
+            "humidity_median",
+            geometry["humidity_offset"],
+            color,
+        )
+
+    def _plot_range_extrema_markers(
+        self,
+        axis,
+        aggregates: list[dict[str, object]],
+        minimum_key: str,
+        maximum_key: str,
+        offset: timedelta,
+        bar_width_days: float,
+        color: str,
+        *,
+        temperature_colored: bool = False,
+    ) -> None:
+        """Add compact horizontal minimum and maximum strokes outside a range band."""
+        segments: list[list[tuple[float, float]]] = []
+        colors: list[str] = []
+        half_marker_width = bar_width_days * 0.62
+
+        for item in aggregates:
+            minimum = item[minimum_key]
+            maximum = item[maximum_key]
+            if minimum is None or maximum is None:
+                continue
+
+            x_position = date2num(self._to_location_datetime(item["position"]) + offset)
+            for value in (float(minimum), float(maximum)):
+                segments.append(
+                    [
+                        (x_position - half_marker_width, value),
+                        (x_position + half_marker_width, value),
+                    ]
+                )
+                colors.append(self._temperature_color(value) if temperature_colored else color)
+
+        if segments:
+            axis.add_collection(
+                LineCollection(
+                    segments,
+                    colors=colors,
+                    linewidths=1.9,
+                    capstyle="round",
+                    zorder=3,
+                )
+            )
+
     def _plot_range_medians(
         self,
         axis,
@@ -2046,18 +2108,19 @@ class SensorDataViewerApp:
         ]
         if not points:
             return
-        colors = (
+        face_colors = (
             [self._temperature_color(value) for _position, value in points]
             if temperature_colored
-            else color
+            else [color] * len(points)
         )
         axis.scatter(
             [position for position, _value in points],
             [value for _position, value in points],
-            c=colors,
+            c=face_colors,
             marker=self.theme.percentile_median_marker,
-            s=24,
-            linewidths=0,
+            s=38,
+            edgecolors=[lighten_color(face_color) for face_color in face_colors],
+            linewidths=0.9,
             zorder=4,
         )
 
@@ -2209,67 +2272,6 @@ class SensorDataViewerApp:
                 linewidth=1.6,
                 marker=".",
                 markersize=4,
-            )
-
-    def _plot_average_and_median(self, records: list[SensorMeasurement]) -> None:
-        aggregates = self._aggregates_for_current_mode(records)
-        dates = [self._to_location_datetime(item["position"]) for item in aggregates]
-
-        if self.data_mode in {"temperature", "both"}:
-            average_values = [item["temperature_mean"] for item in aggregates]
-            median_values = [item["temperature_median"] for item in aggregates]
-            if self._uses_temperature_colors():
-                self.plot_colored_line(
-                    self.axis_temperature,
-                    dates,
-                    average_values,
-                    linewidth=1.6,
-                    markersize=4,
-                )
-                self.plot_colored_line(
-                    self.axis_temperature,
-                    dates,
-                    median_values,
-                    linewidth=1.4,
-                    markersize=4,
-                    linestyle="--",
-                )
-            else:
-                self.axis_temperature.plot(
-                    dates,
-                    average_values,
-                    color=self.temperature_color,
-                    linewidth=1.6,
-                    marker=".",
-                    markersize=4,
-                )
-                self.axis_temperature.plot(
-                    dates,
-                    median_values,
-                    color=self.temperature_median_color,
-                    linewidth=1.4,
-                    marker=".",
-                    markersize=4,
-                    linestyle="--",
-                )
-
-        if self.data_mode in {"humidity", "both"}:
-            self.axis_humidity.plot(
-                dates,
-                [item["humidity_mean"] for item in aggregates],
-                color=self._humidity_plot_color(),
-                linewidth=1.6,
-                marker=".",
-                markersize=4,
-            )
-            self.axis_humidity.plot(
-                dates,
-                [item["humidity_median"] for item in aggregates],
-                color=self._humidity_plot_color(alternate=True),
-                linewidth=1.4,
-                marker=".",
-                markersize=4,
-                linestyle="--",
             )
 
     def _plot_range_bars(
