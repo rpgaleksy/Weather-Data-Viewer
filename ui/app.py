@@ -13,6 +13,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import pandas as pd
+
 os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_matplotlib"))
 os.environ.setdefault("XDG_CACHE_HOME", str(Path(tempfile.gettempdir()) / "sensor_data_viewer_cache"))
 
@@ -672,6 +674,12 @@ class SensorDataViewerApp:
         self.current_result: ParseResult | None = None
         self.all_records: list[SensorMeasurement] = []
         self.filtered_records: list[SensorMeasurement] = []
+        self.records_frame = pd.DataFrame()
+        self.summary_frames: dict[AggregationMode, pd.DataFrame] = {}
+        self.aggregate_cache: dict[tuple[object, ...], list[dict[str, object]]] = {}
+        self.dataset_version = 0
+        self._plot_update_after_id: str | None = None
+        self._plot_update_delay_ms = 50
         self.selected_date: date | None = None
         self.current_location: Location | None = None
         self.time_mode: TimeMode = "all"
@@ -910,7 +918,7 @@ class SensorDataViewerApp:
 
     def _redraw_after_setting_change(self) -> None:
         self._settings_redraw_pending = False
-        self.update_plot()
+        self.schedule_plot_update()
 
     def create_time_control_bar(self) -> None:
         self.time_control_frame = tk.Frame(
@@ -1209,12 +1217,12 @@ class SensorDataViewerApp:
         self._update_bottom_control_layout()
         self.update_time_display()
         self.update_info_chips()
-        self.update_plot()
+        self.schedule_plot_update()
 
     def set_data_mode(self, mode: DataMode) -> None:
         self.data_mode = mode
         self._style_data_mode_buttons()
-        self.update_plot()
+        self.schedule_plot_update()
 
     def set_display_mode(self, mode: DisplayMode) -> None:
         if mode not in {value for value, _label in self._available_display_modes()}:
@@ -1225,7 +1233,7 @@ class SensorDataViewerApp:
         self._sync_aggregation_mode_availability()
         self._bottom_layout = None
         self._update_bottom_control_layout()
-        self.update_plot()
+        self.schedule_plot_update()
 
     def set_aggregation_mode(self, mode: AggregationMode) -> None:
         if mode not in {value for value, _label in self._available_aggregation_modes()}:
@@ -1233,10 +1241,10 @@ class SensorDataViewerApp:
         self.aggregation_mode = mode
         if self.aggregation_dropdown is not None:
             self.aggregation_dropdown.set_selected(mode)
-        self.update_plot()
+        self.schedule_plot_update()
 
     def _on_axis_limit_changed(self, _event: tk.Event | None = None) -> None:
-        self.update_plot()
+        self.schedule_plot_update()
 
     def shift_time_window(self, direction: int) -> None:
         adjacent_window = self.get_adjacent_time_window(direction)
@@ -1250,7 +1258,7 @@ class SensorDataViewerApp:
         self.selected_date = self._shift_anchor_date(self.selected_date, direction)
         self.update_time_display()
         self.update_info_chips()
-        self.update_plot()
+        self.schedule_plot_update()
 
     def _shift_anchor_date(self, value: date, direction: int) -> date:
         if self.time_mode == "day":
@@ -1296,7 +1304,10 @@ class SensorDataViewerApp:
         return self._time_window_for_date(self._shift_anchor_date(self.selected_date, direction))
 
     def time_window_has_data(self, start: datetime, end: datetime) -> bool:
-        return any(start <= record.timestamp < end for record in self.all_records)
+        if self.records_frame.empty:
+            return False
+        end_inclusive = pd.Timestamp(end) - pd.Timedelta(nanoseconds=1)
+        return not self.records_frame.loc[pd.Timestamp(start):end_inclusive].empty
 
     def update_time_display(self) -> None:
         self._sync_display_mode_availability()
@@ -1341,6 +1352,21 @@ class SensorDataViewerApp:
         self.update_info_chips()
         self._plot_records(self.filtered_records)
 
+    def schedule_plot_update(self, delay_ms: int | None = None) -> None:
+        """Coalesce rapid UI changes into one inexpensive deferred redraw."""
+        if self._plot_update_after_id is not None:
+            try:
+                self.root.after_cancel(self._plot_update_after_id)
+            except tk.TclError:
+                pass
+
+        delay = self._plot_update_delay_ms if delay_ms is None else delay_ms
+        self._plot_update_after_id = self.root.after(delay, self._run_scheduled_plot_update)
+
+    def _run_scheduled_plot_update(self) -> None:
+        self._plot_update_after_id = None
+        self.update_plot()
+
     def _on_location_submitted(self, _event: tk.Event | None = None) -> str:
         self.set_location()
         return "break"
@@ -1370,7 +1396,7 @@ class SensorDataViewerApp:
         windows = self.get_sun_windows(debug_date, location)
         self.status_var.set(self._format_sun_debug(debug_date, location, windows))
         self._log_sun_debug(debug_date, location, windows)
-        self.update_plot()
+        self.schedule_plot_update()
 
     def parse_location_input(self, text: str) -> Location | None:
         """Parse a latitude/longitude pair while leaving place names for resolution."""
@@ -1431,13 +1457,64 @@ class SensorDataViewerApp:
 
         self.current_file = path
         self.current_result = result
-        self.all_records = result.records
-        self.filtered_records = result.records
-        self.selected_date = self._initial_selected_date(result.records)
+        self.all_records = sorted(result.records, key=lambda record: record.timestamp)
+        self.records_frame = self._build_records_frame(self.all_records)
+        self.dataset_version += 1
+        self.aggregate_cache.clear()
+        self.summary_frames = self._build_summary_frames()
+        self.filtered_records = self.all_records
+        self.selected_date = self._initial_selected_date(self.all_records)
 
         self.update_time_display()
-        self.update_plot()
+        self.schedule_plot_update(delay_ms=0)
         self.status_var.set(self._format_status(path, result))
+
+    def _build_records_frame(self, records: list[SensorMeasurement]) -> pd.DataFrame:
+        frame = pd.DataFrame(
+            {
+                "timestamp": [record.timestamp for record in records],
+                "temperature_c": [record.temperature_c for record in records],
+                "humidity_percent": [record.humidity_percent for record in records],
+                "record": records,
+            }
+        )
+        if frame.empty:
+            frame.index = pd.DatetimeIndex([], name="timestamp")
+            return frame
+
+        frame["timestamp"] = pd.to_datetime(frame["timestamp"])
+        return frame.set_index("timestamp", drop=False).sort_index()
+
+    def _build_summary_frames(self) -> dict[AggregationMode, pd.DataFrame]:
+        if self.records_frame.empty:
+            return {}
+
+        source = self.records_frame[["temperature_c", "humidity_percent", "record"]]
+        index = self.records_frame.index
+        buckets: dict[AggregationMode, pd.DatetimeIndex] = {
+            "day": index.normalize(),
+            "week": index.normalize() - pd.to_timedelta(index.weekday, unit="D"),
+            "month": index.to_period("M").to_timestamp(),
+        }
+        summaries: dict[AggregationMode, pd.DataFrame] = {}
+        for mode, bucket in buckets.items():
+            summary = (
+                source.assign(bucket=bucket)
+                .groupby("bucket", sort=True)
+                .agg(
+                    temperature_min=("temperature_c", "min"),
+                    temperature_max=("temperature_c", "max"),
+                    temperature_mean=("temperature_c", "mean"),
+                    temperature_median=("temperature_c", "median"),
+                    humidity_min=("humidity_percent", "min"),
+                    humidity_max=("humidity_percent", "max"),
+                    humidity_mean=("humidity_percent", "mean"),
+                    humidity_median=("humidity_percent", "median"),
+                    count=("record", "count"),
+                )
+            )
+            summaries[mode] = summary
+        return summaries
 
     def _plot_records(self, records: list[SensorMeasurement]) -> None:
         self._reset_plot_axes()
@@ -1820,6 +1897,17 @@ class SensorDataViewerApp:
         )
 
     def _aggregates_for_current_mode(self, records: list[SensorMeasurement]) -> list[dict[str, object]]:
+        cache_key = self._aggregate_cache_key()
+        cached = self.aggregate_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        summary = self._summary_for_current_window()
+        if summary is not None:
+            aggregates = self._summary_to_aggregates(summary)
+            self.aggregate_cache[cache_key] = aggregates
+            return aggregates
+
         grouped: dict[date, dict[str, list[float]]] = defaultdict(lambda: {
             "temperature": [],
             "humidity": [],
@@ -1849,9 +1937,67 @@ class SensorDataViewerApp:
                     "humidity_max": max(humidities) if humidities else None,
                     "humidity_mean": sum(humidities) / len(humidities) if humidities else None,
                     "humidity_median": self._median(humidities),
+                    "count": max(len(temperatures), len(humidities)),
+                }
+            )
+        self.aggregate_cache[cache_key] = aggregates
+        return aggregates
+
+    def _aggregate_cache_key(self) -> tuple[object, ...]:
+        start, end = self.get_current_time_window()
+        return (
+            self.dataset_version,
+            start,
+            end,
+            self.time_mode,
+            self.aggregation_mode,
+            self.display_mode,
+        )
+
+    def _summary_for_current_window(self) -> pd.DataFrame | None:
+        summary = self.summary_frames.get(self.aggregation_mode)
+        if summary is None:
+            return None
+        if self.time_mode == "all":
+            return summary
+
+        # Daily buckets always align with the UI windows. Monthly summaries align in year view.
+        # Other partial boundary buckets stay on the cached raw-data aggregation path for accuracy.
+        can_use_summary = self.aggregation_mode == "day" or (
+            self.time_mode == "year" and self.aggregation_mode == "month"
+        )
+        if not can_use_summary:
+            return None
+
+        start, end = self.get_current_time_window()
+        if start is None or end is None:
+            return None
+        end_inclusive = pd.Timestamp(end) - pd.Timedelta(nanoseconds=1)
+        return summary.loc[pd.Timestamp(start):end_inclusive]
+
+    def _summary_to_aggregates(self, summary: pd.DataFrame) -> list[dict[str, object]]:
+        aggregates: list[dict[str, object]] = []
+        for bucket, values in summary.iterrows():
+            bucket_date = pd.Timestamp(bucket).date()
+            aggregates.append(
+                {
+                    "date": bucket_date,
+                    "position": self._aggregation_position(bucket_date),
+                    "temperature_min": self._optional_float(values["temperature_min"]),
+                    "temperature_max": self._optional_float(values["temperature_max"]),
+                    "temperature_mean": self._optional_float(values["temperature_mean"]),
+                    "temperature_median": self._optional_float(values["temperature_median"]),
+                    "humidity_min": self._optional_float(values["humidity_min"]),
+                    "humidity_max": self._optional_float(values["humidity_max"]),
+                    "humidity_mean": self._optional_float(values["humidity_mean"]),
+                    "humidity_median": self._optional_float(values["humidity_median"]),
+                    "count": int(values["count"]),
                 }
             )
         return aggregates
+
+    def _optional_float(self, value: object) -> float | None:
+        return None if pd.isna(value) else float(value)
 
     def _median(self, values: list[float]) -> float | None:
         if not values:
@@ -2366,17 +2512,14 @@ class SensorDataViewerApp:
 
     def _filtered_records(self) -> list[SensorMeasurement]:
         if self.time_mode == "all":
-            return list(self.all_records)
+            return self.all_records
 
         start, end = self.get_current_time_window()
-        if start is None or end is None:
+        if start is None or end is None or self.records_frame.empty:
             return []
 
-        return [
-            record
-            for record in self.all_records
-            if start <= record.timestamp < end
-        ]
+        end_inclusive = pd.Timestamp(end) - pd.Timedelta(nanoseconds=1)
+        return self.records_frame.loc[pd.Timestamp(start):end_inclusive, "record"].tolist()
 
     def _format_time_range_chip(self) -> str:
         if self.time_mode == "all":
