@@ -69,7 +69,7 @@ DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
 )
 
 HUMIDITY_DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
-    ("same_as_temperature", "Gleich wie Temperatur"),
+    ("same_as_temperature", "wie Temperatur"),
     *DISPLAY_MODES,
 )
 
@@ -874,8 +874,8 @@ class SensorDataViewerApp:
         window.title("Einstellungen")
         window.configure(bg=self.bg)
         window.withdraw()
-        window.geometry("360x190")
-        window.minsize(320, 170)
+        window.geometry("460x390")
+        window.minsize(420, 350)
         window.resizable(False, False)
         window.transient(self.root)
         window.protocol("WM_DELETE_WINDOW", self._close_settings_window)
@@ -911,14 +911,24 @@ class SensorDataViewerApp:
             colors=self.button_colors,
         ).pack(fill=tk.X, padx=8, pady=(0, 8))
 
+        tk.Label(
+            panel,
+            text="Achsenskalierung",
+            bg=self.panel_bg,
+            fg=self.muted,
+            font=("Arial", 11, "bold"),
+            anchor=tk.W,
+        ).pack(fill=tk.X, padx=12, pady=(10, 6))
+        self._create_axis_limit_controls(panel)
+
         self.root.update_idletasks()
         window.update_idletasks()
         root_x = self.root.winfo_rootx()
         root_y = self.root.winfo_rooty()
         root_width = self.root.winfo_width()
         root_height = self.root.winfo_height()
-        window_width = max(360, window.winfo_width())
-        window_height = max(190, window.winfo_height())
+        window_width = max(460, window.winfo_width())
+        window_height = max(390, window.winfo_height())
         settings_x = root_x + max(0, (root_width - window_width) // 2)
         settings_y = root_y + max(0, (root_height - window_height) // 2)
         window.geometry(f"{window_width}x{window_height}+{settings_x}+{settings_y}")
@@ -930,6 +940,54 @@ class SensorDataViewerApp:
         if self.settings_window is not None and self.settings_window.winfo_exists():
             self.settings_window.destroy()
         self.settings_window = None
+        self.axis_limit_entries.clear()
+
+    def _create_axis_limit_controls(self, parent: tk.Widget) -> None:
+        """Create the persistent axis-scale inputs inside the Settings window."""
+        self.axis_limit_entries.clear()
+        controls = tk.Frame(parent, bg=self.panel_bg)
+        controls.pack(fill=tk.X, padx=12, pady=(0, 12))
+        controls.columnconfigure(0, weight=1)
+        controls.columnconfigure(1, weight=1)
+
+        axis_controls = (
+            ("Temp min", "temp_min"),
+            ("Temp max", "temp_max"),
+            ("Feuchte min", "humidity_min"),
+            ("Feuchte max", "humidity_max"),
+        )
+        for index, (label, key) in enumerate(axis_controls):
+            row, column = divmod(index, 2)
+            pair = tk.Frame(controls, bg=self.panel_bg)
+            pair.grid(row=row, column=column, sticky="ew", padx=(0, 12) if column == 0 else (12, 0), pady=(0, 8))
+            tk.Label(
+                pair,
+                text=label,
+                bg=self.panel_bg,
+                fg=self.muted,
+                font=("Arial", 10),
+            ).pack(side=tk.LEFT, padx=(0, 8))
+            entry = tk.Entry(
+                pair,
+                textvariable=self.axis_limit_vars[key],
+                width=8,
+                bg=self.control_bg,
+                fg=self.text,
+                insertbackground=self.text,
+                disabledforeground=self.disabled_text,
+                relief=tk.FLAT,
+                borderwidth=0,
+                highlightthickness=1,
+                highlightbackground=self.panel_border,
+                highlightcolor=self.button_active,
+                justify=tk.CENTER,
+                font=("Arial", 11),
+            )
+            entry.pack(side=tk.RIGHT, ipady=7)
+            entry.bind("<KeyRelease>", self._on_axis_limit_changed)
+            entry.bind("<Return>", self._on_axis_limit_changed)
+            entry.bind("<FocusOut>", self._on_axis_limit_changed)
+            self.axis_limit_entries[key] = entry
 
     def on_setting_changed(self) -> None:
         if self._settings_redraw_pending:
@@ -1029,6 +1087,15 @@ class SensorDataViewerApp:
         self.bottom_control_frame.pack(side=tk.TOP, fill=tk.X, padx=18, pady=(0, 12))
         self.bottom_control_frame.columnconfigure(1, weight=1)
 
+        self.bottom_title_label = tk.Label(
+            self.bottom_control_frame,
+            text="Darstellungsoptionen",
+            bg=self.panel_bg,
+            fg=self.muted,
+            font=("Arial", 10, "bold"),
+            anchor=tk.W,
+        )
+
         self.data_mode_frame = tk.Frame(
             self.bottom_control_frame,
             bg=self.control_bg,
@@ -1097,47 +1164,6 @@ class SensorDataViewerApp:
         )
         self.aggregation_dropdown.grid(row=0, column=2, sticky="w", padx=(0, 18), pady=16)
 
-        self.axis_controls_frame = tk.Frame(self.bottom_control_frame, bg=self.panel_bg)
-        self.axis_controls_frame.grid(row=0, column=3, sticky="e", padx=18, pady=16)
-
-        axis_controls = (
-            ("Temp min", "temp_min"),
-            ("Temp max", "temp_max"),
-            ("Feuchte min", "humidity_min"),
-            ("Feuchte max", "humidity_max"),
-        )
-        for column, (label, key) in enumerate(axis_controls):
-            pair = tk.Frame(self.axis_controls_frame, bg=self.panel_bg)
-            pair.grid(row=0, column=column, sticky="w", padx=(0, 18 if column < 3 else 0))
-            tk.Label(
-                pair,
-                text=label,
-                bg=self.panel_bg,
-                fg=self.muted,
-                font=("Arial", 10),
-            ).pack(side=tk.LEFT, padx=(0, 8))
-            entry = tk.Entry(
-                pair,
-                textvariable=self.axis_limit_vars[key],
-                width=8,
-                bg=self.control_bg,
-                fg=self.text,
-                insertbackground=self.text,
-                disabledforeground=self.disabled_text,
-                relief=tk.FLAT,
-                borderwidth=0,
-                highlightthickness=1,
-                highlightbackground=self.panel_border,
-                highlightcolor=self.button_active,
-                justify=tk.CENTER,
-                font=("Arial", 11),
-            )
-            entry.pack(side=tk.LEFT, ipady=7)
-            entry.bind("<KeyRelease>", self._on_axis_limit_changed)
-            entry.bind("<Return>", self._on_axis_limit_changed)
-            entry.bind("<FocusOut>", self._on_axis_limit_changed)
-            self.axis_limit_entries[key] = entry
-
         self._style_data_mode_buttons()
         self._sync_aggregation_mode_availability()
         self.bottom_control_frame.bind("<Configure>", self._update_bottom_control_layout)
@@ -1185,56 +1211,36 @@ class SensorDataViewerApp:
 
     def _update_bottom_control_layout(self, event: tk.Event | None = None) -> None:
         width = event.width if event is not None else self.bottom_control_frame.winfo_width()
-        layout = "compact" if width < 1380 else "wide"
+        layout = "compact" if width < 1100 else "wide"
 
         if layout == self._bottom_layout:
             return
         self._bottom_layout = layout
 
+        self.bottom_title_label.grid_forget()
         self.data_mode_frame.grid_forget()
         self.display_controls_frame.grid_forget()
-        self.axis_controls_frame.grid_forget()
         if self.aggregation_dropdown is not None:
             self.aggregation_dropdown.grid_forget()
-        for column in range(4):
+        for column in range(3):
             self.bottom_control_frame.columnconfigure(column, weight=0)
+        for row in range(3):
+            self.bottom_control_frame.rowconfigure(row, weight=0)
 
         if layout == "wide":
-            self.bottom_control_frame.columnconfigure(3, weight=1)
-            self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=18, pady=16)
-            self.display_controls_frame.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
+            self.bottom_control_frame.columnconfigure(1, weight=1)
+            self.bottom_title_label.grid(row=0, column=0, columnspan=3, sticky="w", padx=18, pady=(12, 4))
+            self.data_mode_frame.grid(row=1, column=0, sticky="w", padx=18, pady=(0, 14))
+            self.display_controls_frame.grid(row=1, column=1, sticky="w", padx=(0, 18), pady=(0, 14))
             if self._should_show_aggregation_dropdown() and self.aggregation_dropdown is not None:
-                self.aggregation_dropdown.grid(row=0, column=2, sticky="w", padx=(0, 18), pady=16)
-            self.axis_controls_frame.grid(row=0, column=3, sticky="e", padx=18, pady=16)
-            self._layout_axis_controls(compact=False)
+                self.aggregation_dropdown.grid(row=1, column=2, sticky="w", padx=(0, 18), pady=(0, 14))
         else:
             self.bottom_control_frame.columnconfigure(0, weight=1)
-            self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
-            self.display_controls_frame.grid(row=1, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 8))
+            self.bottom_title_label.grid(row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(12, 4))
+            self.data_mode_frame.grid(row=1, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 8))
+            self.display_controls_frame.grid(row=2, column=0, sticky="w", padx=16, pady=(0, 14))
             if self._should_show_aggregation_dropdown() and self.aggregation_dropdown is not None:
-                self.aggregation_dropdown.grid(row=2, column=0, sticky="w", padx=16, pady=(0, 8))
-                axis_row = 3
-            else:
-                axis_row = 2
-            self.axis_controls_frame.grid(row=axis_row, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
-            self._layout_axis_controls(compact=True)
-
-    def _layout_axis_controls(self, compact: bool) -> None:
-        pairs = list(self.axis_controls_frame.winfo_children())
-        for pair in pairs:
-            pair.grid_forget()
-        for column in range(4):
-            self.axis_controls_frame.columnconfigure(column, weight=0)
-
-        if compact:
-            for index, pair in enumerate(pairs):
-                row = index // 2
-                column = index % 2
-                self.axis_controls_frame.columnconfigure(column, weight=1)
-                pair.grid(row=row, column=column, sticky="w", padx=(0, 16), pady=(0, 8))
-        else:
-            for column, pair in enumerate(pairs):
-                pair.grid(row=0, column=column, sticky="w", padx=(0, 18 if column < 3 else 0))
+                self.aggregation_dropdown.grid(row=2, column=1, sticky="w", padx=(0, 16), pady=(0, 14))
 
     def _layout_chips(self, compact: bool) -> None:
         for chip in self.chip_widgets:
@@ -2801,10 +2807,11 @@ class SensorDataViewerApp:
 
     def _parse_axis_limit(self, key: str) -> float | None:
         value = self.axis_limit_vars[key].get().strip()
-        entry = self.axis_limit_entries[key]
+        entry = self.axis_limit_entries.get(key)
 
         if value == "" or value.lower() == "auto":
-            entry.configure(highlightbackground=self.panel_border, highlightcolor=self.button_active)
+            if entry is not None and entry.winfo_exists():
+                entry.configure(highlightbackground=self.panel_border, highlightcolor=self.button_active)
             return None
 
         try:
@@ -2814,14 +2821,17 @@ class SensorDataViewerApp:
             self.status_var.set(f"Ungültiges Achsenlimit ignoriert: {value}")
             return None
 
-        entry.configure(highlightbackground=self.panel_border, highlightcolor=self.button_active)
+        if entry is not None and entry.winfo_exists():
+            entry.configure(highlightbackground=self.panel_border, highlightcolor=self.button_active)
         return parsed
 
     def _mark_axis_limit_invalid(self, key: str) -> None:
-        self.axis_limit_entries[key].configure(
-            highlightbackground=self.theme.error,
-            highlightcolor=self.theme.error,
-        )
+        entry = self.axis_limit_entries.get(key)
+        if entry is not None and entry.winfo_exists():
+            entry.configure(
+                highlightbackground=self.theme.error,
+                highlightcolor=self.theme.error,
+            )
 
     def _style_mode_buttons(self) -> None:
         for mode, button in self.mode_buttons.items():
@@ -2859,7 +2869,7 @@ class SensorDataViewerApp:
         return DISPLAY_MODES
 
     def _available_humidity_display_modes(self) -> tuple[tuple[DisplayMode, str], ...]:
-        return (("same_as_temperature", "Gleich wie Temperatur"), *self._available_temperature_display_modes())
+        return (("same_as_temperature", "wie Temperatur"), *self._available_temperature_display_modes())
 
     def _sync_aggregation_mode_availability(self) -> None:
         available = self._available_aggregation_modes()
