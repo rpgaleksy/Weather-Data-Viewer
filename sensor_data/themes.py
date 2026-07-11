@@ -63,6 +63,8 @@ class Theme:
     humidity_alt: str
     humidity_alt_for_temperature_scale: str
     temperature_scale: TemperatureScale
+    percentile_band_alpha: float
+    percentile_median_marker: str
 
     # Feedback
     error: str
@@ -104,6 +106,8 @@ THEMES: dict[str, Theme] = {
         humidity_alt="#7afeff",
         humidity_alt_for_temperature_scale="#7bb8ff",
         temperature_scale=DEFAULT_TEMPERATURE_SCALE,
+        percentile_band_alpha=0.55,
+        percentile_median_marker="o",
         error="#ef4444",
         warning="#f59e0b",
         success="#22c55e",
@@ -141,6 +145,8 @@ THEMES: dict[str, Theme] = {
         humidity_alt="#7cddff",
         humidity_alt_for_temperature_scale="#7cddff",
         temperature_scale=DEFAULT_TEMPERATURE_SCALE,
+        percentile_band_alpha=0.55,
+        percentile_median_marker="o",
         error="#ff5d68",
         warning="#ffba4c",
         success="#4ade80",

@@ -65,6 +65,12 @@ DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
     ("average", "Durchschnitt"),
     ("median", "Median"),
     ("avgmed", "AVG+MED"),
+    ("percentile", "P10/P90"),
+)
+
+HUMIDITY_DISPLAY_MODES: tuple[tuple[DisplayMode, str], ...] = (
+    ("same_as_temperature", "Gleich wie Temperatur"),
+    *DISPLAY_MODES,
 )
 
 AGGREGATION_MODES: tuple[tuple[AggregationMode, str], ...] = (
@@ -697,7 +703,8 @@ class SensorDataViewerApp:
         self.current_location: Location | None = None
         self.time_mode: TimeMode = "all"
         self.data_mode: DataMode = "both"
-        self.display_mode: DisplayMode = "detailed"
+        self.temperature_display_mode: DisplayMode = "detailed"
+        self.humidity_display_mode: DisplayMode = "same_as_temperature"
         self.aggregation_mode: AggregationMode = "day"
         self._last_sun_debug_message = ""
 
@@ -724,7 +731,8 @@ class SensorDataViewerApp:
         self.location_entry: tk.Entry | None = None
         self.settings_window: tk.Toplevel | None = None
         self._settings_redraw_pending = False
-        self.display_dropdown: DarkDropdown | None = None
+        self.temperature_display_dropdown: DarkDropdown | None = None
+        self.humidity_display_dropdown: DarkDropdown | None = None
         self.aggregation_dropdown: DarkDropdown | None = None
         self.chip_widgets: list[tk.Frame] = []
         self._control_layout: str | None = None
@@ -1044,15 +1052,40 @@ class SensorDataViewerApp:
             button.grid(row=0, column=column, sticky="nsew")
             self.data_mode_buttons[mode] = button
 
-        self.display_dropdown = DarkDropdown(
-            self.bottom_control_frame,
+        self.display_controls_frame = tk.Frame(self.bottom_control_frame, bg=self.panel_bg)
+        tk.Label(
+            self.display_controls_frame,
+            text="Temp:",
+            bg=self.panel_bg,
+            fg=self.muted,
+            font=("Arial", 10),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.temperature_display_dropdown = DarkDropdown(
+            self.display_controls_frame,
             DISPLAY_MODES,
-            self.display_mode,
-            self.set_display_mode,
+            self.temperature_display_mode,
+            self.set_temperature_display_mode,
             colors=self.button_colors,
-            width=13,
+            width=11,
         )
-        self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
+        self.temperature_display_dropdown.pack(side=tk.LEFT)
+        tk.Label(
+            self.display_controls_frame,
+            text="Feuchte:",
+            bg=self.panel_bg,
+            fg=self.muted,
+            font=("Arial", 10),
+        ).pack(side=tk.LEFT, padx=(14, 6))
+        self.humidity_display_dropdown = DarkDropdown(
+            self.display_controls_frame,
+            HUMIDITY_DISPLAY_MODES,
+            self.humidity_display_mode,
+            self.set_humidity_display_mode,
+            colors=self.button_colors,
+            width=16,
+        )
+        self.humidity_display_dropdown.pack(side=tk.LEFT)
+        self.display_controls_frame.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
 
         self.aggregation_dropdown = DarkDropdown(
             self.bottom_control_frame,
@@ -1152,16 +1185,15 @@ class SensorDataViewerApp:
 
     def _update_bottom_control_layout(self, event: tk.Event | None = None) -> None:
         width = event.width if event is not None else self.bottom_control_frame.winfo_width()
-        layout = "compact" if width < 980 else "wide"
+        layout = "compact" if width < 1380 else "wide"
 
         if layout == self._bottom_layout:
             return
         self._bottom_layout = layout
 
         self.data_mode_frame.grid_forget()
+        self.display_controls_frame.grid_forget()
         self.axis_controls_frame.grid_forget()
-        if self.display_dropdown is not None:
-            self.display_dropdown.grid_forget()
         if self.aggregation_dropdown is not None:
             self.aggregation_dropdown.grid_forget()
         for column in range(4):
@@ -1170,8 +1202,7 @@ class SensorDataViewerApp:
         if layout == "wide":
             self.bottom_control_frame.columnconfigure(3, weight=1)
             self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=18, pady=16)
-            if self.display_dropdown is not None:
-                self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
+            self.display_controls_frame.grid(row=0, column=1, sticky="w", padx=(0, 18), pady=16)
             if self._should_show_aggregation_dropdown() and self.aggregation_dropdown is not None:
                 self.aggregation_dropdown.grid(row=0, column=2, sticky="w", padx=(0, 18), pady=16)
             self.axis_controls_frame.grid(row=0, column=3, sticky="e", padx=18, pady=16)
@@ -1179,13 +1210,12 @@ class SensorDataViewerApp:
         else:
             self.bottom_control_frame.columnconfigure(0, weight=1)
             self.data_mode_frame.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 8))
-            if self.display_dropdown is not None:
-                self.display_dropdown.grid(row=0, column=1, sticky="w", padx=(0, 16), pady=(14, 8))
+            self.display_controls_frame.grid(row=1, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 8))
             if self._should_show_aggregation_dropdown() and self.aggregation_dropdown is not None:
-                self.aggregation_dropdown.grid(row=1, column=0, sticky="w", padx=16, pady=(0, 8))
-                axis_row = 2
+                self.aggregation_dropdown.grid(row=2, column=0, sticky="w", padx=16, pady=(0, 8))
+                axis_row = 3
             else:
-                axis_row = 1
+                axis_row = 2
             self.axis_controls_frame.grid(row=axis_row, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
             self._layout_axis_controls(compact=True)
 
@@ -1237,16 +1267,40 @@ class SensorDataViewerApp:
         self._style_data_mode_buttons()
         self.schedule_plot_update()
 
-    def set_display_mode(self, mode: DisplayMode) -> None:
-        if mode not in {value for value, _label in self._available_display_modes()}:
+    def set_temperature_display_mode(self, mode: DisplayMode) -> None:
+        if mode not in {value for value, _label in self._available_temperature_display_modes()}:
             return
-        self.display_mode = mode
-        if self.display_dropdown is not None:
-            self.display_dropdown.set_selected(mode)
+        self.temperature_display_mode = mode
+        if self.temperature_display_dropdown is not None:
+            self.temperature_display_dropdown.set_selected(mode)
         self._sync_aggregation_mode_availability()
         self._bottom_layout = None
         self._update_bottom_control_layout()
         self.schedule_plot_update()
+
+    def set_humidity_display_mode(self, mode: DisplayMode) -> None:
+        if mode not in {value for value, _label in self._available_humidity_display_modes()}:
+            return
+        self.humidity_display_mode = mode
+        if self.humidity_display_dropdown is not None:
+            self.humidity_display_dropdown.set_selected(mode)
+        self._sync_aggregation_mode_availability()
+        self._bottom_layout = None
+        self._update_bottom_control_layout()
+        self.schedule_plot_update()
+
+    def _effective_humidity_display_mode(self) -> DisplayMode:
+        if self.humidity_display_mode == "same_as_temperature":
+            return self.temperature_display_mode
+        return self.humidity_display_mode
+
+    def _active_display_modes(self) -> set[DisplayMode]:
+        modes: set[DisplayMode] = set()
+        if self.data_mode in {"temperature", "both"}:
+            modes.add(self.temperature_display_mode)
+        if self.data_mode in {"humidity", "both"}:
+            modes.add(self._effective_humidity_display_mode())
+        return modes or {self.temperature_display_mode}
 
     def set_aggregation_mode(self, mode: AggregationMode) -> None:
         if mode not in {value for value, _label in self._available_aggregation_modes()}:
@@ -1519,10 +1573,16 @@ class SensorDataViewerApp:
                     temperature_max=("temperature_c", "max"),
                     temperature_mean=("temperature_c", "mean"),
                     temperature_median=("temperature_c", "median"),
+                    temperature_p50=("temperature_c", "median"),
+                    temperature_p10=("temperature_c", lambda values: values.quantile(0.10)),
+                    temperature_p90=("temperature_c", lambda values: values.quantile(0.90)),
                     humidity_min=("humidity_percent", "min"),
                     humidity_max=("humidity_percent", "max"),
                     humidity_mean=("humidity_percent", "mean"),
                     humidity_median=("humidity_percent", "median"),
+                    humidity_p50=("humidity_percent", "median"),
+                    humidity_p10=("humidity_percent", lambda values: values.quantile(0.10)),
+                    humidity_p90=("humidity_percent", lambda values: values.quantile(0.90)),
                     count=("record", "count"),
                 )
             )
@@ -1535,16 +1595,19 @@ class SensorDataViewerApp:
         self._configure_value_axes()
 
         if records:
-            if self.display_mode == "minmax":
-                self._plot_minmax(records)
-            elif self.display_mode == "average":
-                self._plot_average(records)
-            elif self.display_mode == "median":
-                self._plot_median(records)
-            elif self.display_mode == "avgmed":
-                self._plot_average_and_median(records)
-            else:
-                self._plot_detailed(records)
+            temperature_mode = self.temperature_display_mode
+            humidity_mode = self._effective_humidity_display_mode()
+            active_modes = self._active_display_modes()
+            aggregates = (
+                self._aggregates_for_current_mode(records)
+                if any(mode != "detailed" for mode in active_modes)
+                else None
+            )
+
+            if self.data_mode in {"temperature", "both"}:
+                self._plot_temperature_display(temperature_mode, records, aggregates)
+            if self.data_mode in {"humidity", "both"}:
+                self._plot_humidity_display(humidity_mode, records, aggregates)
 
             self._apply_axis_limits()
             self._apply_x_limits(records)
@@ -1635,6 +1698,8 @@ class SensorDataViewerApp:
         axis,
         points: list[tuple[datetime, float, float]],
         width_days: float,
+        *,
+        alpha: float = 1.0,
     ) -> None:
         """Draw Min/Max bars from scale-colored temperature segments."""
         patches: list[Rectangle] = []
@@ -1678,6 +1743,7 @@ class SensorDataViewerApp:
                     facecolor=colors,
                     edgecolor="none",
                     linewidth=0,
+                    alpha=alpha,
                     zorder=2,
                 )
             )
@@ -1689,8 +1755,269 @@ class SensorDataViewerApp:
                 marker="s",
                 s=width_days * 600,
                 linewidths=0,
+                alpha=alpha,
                 zorder=3,
             )
+
+    def _plot_temperature_display(
+        self,
+        mode: DisplayMode,
+        records: list[SensorMeasurement],
+        aggregates: list[dict[str, object]] | None,
+    ) -> None:
+        if mode == "detailed":
+            self._plot_temperature_detailed(records)
+            return
+        assert aggregates is not None
+        if mode == "minmax":
+            self._plot_temperature_range(aggregates, "temperature_min", "temperature_max")
+        elif mode == "average":
+            self._plot_temperature_series(aggregates, "temperature_mean")
+        elif mode == "median":
+            self._plot_temperature_series(aggregates, "temperature_median", alternate=True)
+        elif mode == "avgmed":
+            self._plot_temperature_series(aggregates, "temperature_mean")
+            self._plot_temperature_series(
+                aggregates,
+                "temperature_median",
+                alternate=True,
+                linestyle="--",
+            )
+        elif mode == "percentile":
+            self._plot_temperature_range(
+                aggregates,
+                "temperature_p10",
+                "temperature_p90",
+                median_key="temperature_median",
+                alpha=self.theme.percentile_band_alpha,
+            )
+
+    def _plot_humidity_display(
+        self,
+        mode: DisplayMode,
+        records: list[SensorMeasurement],
+        aggregates: list[dict[str, object]] | None,
+    ) -> None:
+        if mode == "detailed":
+            self._plot_humidity_detailed(records)
+            return
+        assert aggregates is not None
+        if mode == "minmax":
+            self._plot_humidity_range(aggregates, "humidity_min", "humidity_max")
+        elif mode == "average":
+            self._plot_humidity_series(aggregates, "humidity_mean")
+        elif mode == "median":
+            self._plot_humidity_series(aggregates, "humidity_median", alternate=True)
+        elif mode == "avgmed":
+            self._plot_humidity_series(aggregates, "humidity_mean")
+            self._plot_humidity_series(
+                aggregates,
+                "humidity_median",
+                alternate=True,
+                linestyle="--",
+            )
+        elif mode == "percentile":
+            self._plot_humidity_range(
+                aggregates,
+                "humidity_p10",
+                "humidity_p90",
+                median_key="humidity_median",
+                alpha=self.theme.percentile_band_alpha,
+            )
+
+    def _plot_temperature_detailed(self, records: list[SensorMeasurement]) -> None:
+        frame = self._detail_frame_for_plot(records)
+        timestamps = [self._to_location_datetime(timestamp) for timestamp in frame.index]
+        values = frame["temperature_c"].tolist()
+        if self._uses_temperature_colors():
+            self.plot_colored_line(
+                self.axis_temperature,
+                timestamps,
+                values,
+                linewidth=1.4,
+                markersize=3,
+            )
+        else:
+            self.axis_temperature.plot(
+                timestamps,
+                values,
+                color=self.temperature_color,
+                linewidth=1.4,
+                marker=".",
+                markersize=3,
+            )
+
+    def _plot_humidity_detailed(self, records: list[SensorMeasurement]) -> None:
+        frame = self._detail_frame_for_plot(records)
+        timestamps = [self._to_location_datetime(timestamp) for timestamp in frame.index]
+        self.axis_humidity.plot(
+            timestamps,
+            frame["humidity_percent"].tolist(),
+            color=self._humidity_plot_color(),
+            linewidth=1.4,
+            marker=".",
+            markersize=3,
+        )
+
+    def _plot_temperature_series(
+        self,
+        aggregates: list[dict[str, object]],
+        value_key: str,
+        *,
+        alternate: bool = False,
+        linestyle: str = "-",
+    ) -> None:
+        dates = [self._to_location_datetime(item["position"]) for item in aggregates]
+        values = [item[value_key] for item in aggregates]
+        if self._uses_temperature_colors():
+            self.plot_colored_line(
+                self.axis_temperature,
+                dates,
+                values,
+                linewidth=1.4 if alternate else 1.6,
+                markersize=4,
+                linestyle=linestyle,
+            )
+            return
+        self.axis_temperature.plot(
+            dates,
+            values,
+            color=self.temperature_median_color if alternate else self.temperature_color,
+            linewidth=1.4 if alternate else 1.6,
+            marker=".",
+            markersize=4,
+            linestyle=linestyle,
+        )
+
+    def _plot_humidity_series(
+        self,
+        aggregates: list[dict[str, object]],
+        value_key: str,
+        *,
+        alternate: bool = False,
+        linestyle: str = "-",
+    ) -> None:
+        self.axis_humidity.plot(
+            [self._to_location_datetime(item["position"]) for item in aggregates],
+            [item[value_key] for item in aggregates],
+            color=self._humidity_plot_color(alternate=alternate),
+            linewidth=1.4 if alternate else 1.6,
+            marker=".",
+            markersize=4,
+            linestyle=linestyle,
+        )
+
+    def _plot_temperature_range(
+        self,
+        aggregates: list[dict[str, object]],
+        low_key: str,
+        high_key: str,
+        *,
+        median_key: str | None = None,
+        alpha: float = 0.95,
+    ) -> None:
+        geometry = self._range_bar_geometry(aggregates)
+        points = [
+            (
+                self._to_location_datetime(item["position"]) + geometry["temperature_offset"],
+                item[low_key],
+                item[high_key],
+            )
+            for item in aggregates
+            if item[low_key] is not None and item[high_key] is not None
+        ]
+        if self._uses_temperature_colors():
+            self.plot_gradient_range_bars(
+                self.axis_temperature,
+                points,
+                geometry["bar_width_days"],
+                alpha=alpha,
+            )
+        else:
+            self._plot_range_bars(
+                self.axis_temperature,
+                points,
+                self.temperature_color,
+                geometry["bar_width_days"],
+                alpha=alpha,
+            )
+        if median_key is not None:
+            self._plot_range_medians(
+                self.axis_temperature,
+                aggregates,
+                median_key,
+                geometry["temperature_offset"],
+                self.temperature_color,
+                temperature_colored=self._uses_temperature_colors(),
+            )
+
+    def _plot_humidity_range(
+        self,
+        aggregates: list[dict[str, object]],
+        low_key: str,
+        high_key: str,
+        *,
+        median_key: str | None = None,
+        alpha: float = 0.95,
+    ) -> None:
+        geometry = self._range_bar_geometry(aggregates)
+        points = [
+            (
+                self._to_location_datetime(item["position"]) + geometry["humidity_offset"],
+                item[low_key],
+                item[high_key],
+            )
+            for item in aggregates
+            if item[low_key] is not None and item[high_key] is not None
+        ]
+        color = self._humidity_plot_color()
+        self._plot_range_bars(
+            self.axis_humidity,
+            points,
+            color,
+            geometry["bar_width_days"],
+            alpha=alpha,
+        )
+        if median_key is not None:
+            self._plot_range_medians(
+                self.axis_humidity,
+                aggregates,
+                median_key,
+                geometry["humidity_offset"],
+                color,
+            )
+
+    def _plot_range_medians(
+        self,
+        axis,
+        aggregates: list[dict[str, object]],
+        median_key: str,
+        offset: timedelta,
+        color: str,
+        *,
+        temperature_colored: bool = False,
+    ) -> None:
+        points = [
+            (self._to_location_datetime(item["position"]) + offset, item[median_key])
+            for item in aggregates
+            if item[median_key] is not None
+        ]
+        if not points:
+            return
+        colors = (
+            [self._temperature_color(value) for _position, value in points]
+            if temperature_colored
+            else color
+        )
+        axis.scatter(
+            [position for position, _value in points],
+            [value for _position, value in points],
+            c=colors,
+            marker=self.theme.percentile_median_marker,
+            s=24,
+            linewidths=0,
+            zorder=4,
+        )
 
     def _plot_detailed(self, records: list[SensorMeasurement]) -> None:
         frame = self._detail_frame_for_plot(records)
@@ -1909,6 +2236,8 @@ class SensorDataViewerApp:
         points: list[tuple[datetime, float, float]],
         color: str,
         width_days: float,
+        *,
+        alpha: float = 0.95,
     ) -> None:
         if not points:
             return
@@ -1923,7 +2252,7 @@ class SensorDataViewerApp:
             width=width_days,
             align="center",
             color=color,
-            alpha=0.95,
+            alpha=alpha,
             linewidth=0,
         )
 
@@ -1964,10 +2293,16 @@ class SensorDataViewerApp:
                     "temperature_max": max(temperatures) if temperatures else None,
                     "temperature_mean": sum(temperatures) / len(temperatures) if temperatures else None,
                     "temperature_median": self._median(temperatures),
+                    "temperature_p50": self._median(temperatures),
+                    "temperature_p10": self._percentile(temperatures, 0.10),
+                    "temperature_p90": self._percentile(temperatures, 0.90),
                     "humidity_min": min(humidities) if humidities else None,
                     "humidity_max": max(humidities) if humidities else None,
                     "humidity_mean": sum(humidities) / len(humidities) if humidities else None,
                     "humidity_median": self._median(humidities),
+                    "humidity_p50": self._median(humidities),
+                    "humidity_p10": self._percentile(humidities, 0.10),
+                    "humidity_p90": self._percentile(humidities, 0.90),
                     "count": max(len(temperatures), len(humidities)),
                 }
             )
@@ -1982,7 +2317,9 @@ class SensorDataViewerApp:
             end,
             self.time_mode,
             self.aggregation_mode,
-            self.display_mode,
+            self.temperature_display_mode,
+            self.humidity_display_mode,
+            self._effective_humidity_display_mode(),
         )
 
     def _summary_for_current_window(self) -> pd.DataFrame | None:
@@ -2018,10 +2355,16 @@ class SensorDataViewerApp:
                     "temperature_max": self._optional_float(values["temperature_max"]),
                     "temperature_mean": self._optional_float(values["temperature_mean"]),
                     "temperature_median": self._optional_float(values["temperature_median"]),
+                    "temperature_p50": self._optional_float(values["temperature_p50"]),
+                    "temperature_p10": self._optional_float(values["temperature_p10"]),
+                    "temperature_p90": self._optional_float(values["temperature_p90"]),
                     "humidity_min": self._optional_float(values["humidity_min"]),
                     "humidity_max": self._optional_float(values["humidity_max"]),
                     "humidity_mean": self._optional_float(values["humidity_mean"]),
                     "humidity_median": self._optional_float(values["humidity_median"]),
+                    "humidity_p50": self._optional_float(values["humidity_p50"]),
+                    "humidity_p10": self._optional_float(values["humidity_p10"]),
+                    "humidity_p90": self._optional_float(values["humidity_p90"]),
                     "count": int(values["count"]),
                 }
             )
@@ -2038,6 +2381,11 @@ class SensorDataViewerApp:
         if len(sorted_values) % 2:
             return sorted_values[middle]
         return (sorted_values[middle - 1] + sorted_values[middle]) / 2
+
+    def _percentile(self, values: list[float], quantile: float) -> float | None:
+        if not values:
+            return None
+        return float(pd.Series(values).quantile(quantile))
 
     def _range_bar_geometry(self, aggregates: list[dict[str, object]]) -> dict[str, object]:
         bucket_days = self._bucket_width_days(aggregates)
@@ -2094,7 +2442,11 @@ class SensorDataViewerApp:
 
         timestamps = [self._to_location_datetime(record.timestamp) for record in records]
         if min(timestamps) != max(timestamps):
-            padding = timedelta(hours=12) if self.display_mode != "detailed" else timedelta(0)
+            padding = (
+                timedelta(hours=12)
+                if all(mode != "detailed" for mode in self._active_display_modes())
+                else timedelta(0)
+            )
             self.axis_temperature.set_xlim(min(timestamps) - padding, max(timestamps) + padding)
 
     def _location_timezone(self, location: Location | None = None) -> ZoneInfo:
@@ -2223,7 +2575,7 @@ class SensorDataViewerApp:
     def _add_day_night_background_for_records(self, records: list[SensorMeasurement]) -> None:
         if (
             not self.show_day_night_background_var.get()
-            or self.display_mode != "detailed"
+            or "detailed" not in self._active_display_modes()
             or not records
         ):
             return
@@ -2237,7 +2589,7 @@ class SensorDataViewerApp:
         self.add_daylight_background(self.axis_temperature, start_dt, end_dt)
 
     def _configure_x_axis_for_display(self) -> None:
-        if self.display_mode == "detailed":
+        if all(mode == "detailed" for mode in self._active_display_modes()):
             return
         if self.aggregation_mode == "week":
             self.axis_temperature.xaxis.set_major_formatter(
@@ -2444,19 +2796,28 @@ class SensorDataViewerApp:
             button.set_selected(mode == self.data_mode)
 
     def _sync_display_mode_availability(self) -> None:
-        available = self._available_display_modes()
-        available_values = {value for value, _label in available}
+        temperature_options = self._available_temperature_display_modes()
+        temperature_values = {value for value, _label in temperature_options}
+        if self.temperature_display_mode not in temperature_values:
+            self.temperature_display_mode = "minmax" if self.time_mode == "year" else "detailed"
 
-        if self.display_mode not in available_values:
-            if self.time_mode == "year":
-                self.display_mode = "minmax"
-            else:
-                self.display_mode = available[0][0]
+        humidity_options = self._available_humidity_display_modes()
+        humidity_values = {value for value, _label in humidity_options}
+        if self.humidity_display_mode not in humidity_values:
+            self.humidity_display_mode = "same_as_temperature"
 
-        if self.display_dropdown is not None:
-            self.display_dropdown.set_options(available, self.display_mode)
+        if self.temperature_display_dropdown is not None:
+            self.temperature_display_dropdown.set_options(
+                temperature_options,
+                self.temperature_display_mode,
+            )
+        if self.humidity_display_dropdown is not None:
+            self.humidity_display_dropdown.set_options(
+                humidity_options,
+                self.humidity_display_mode,
+            )
 
-    def _available_display_modes(self) -> tuple[tuple[DisplayMode, str], ...]:
+    def _available_temperature_display_modes(self) -> tuple[tuple[DisplayMode, str], ...]:
         if self.time_mode == "day":
             return (("detailed", "Detailliert"),)
         if self.time_mode == "year":
@@ -2465,8 +2826,12 @@ class SensorDataViewerApp:
                 ("average", "Durchschnitt"),
                 ("median", "Median"),
                 ("avgmed", "AVG+MED"),
+                ("percentile", "P10/P90"),
             )
         return DISPLAY_MODES
+
+    def _available_humidity_display_modes(self) -> tuple[tuple[DisplayMode, str], ...]:
+        return (("same_as_temperature", "Gleich wie Temperatur"), *self._available_temperature_display_modes())
 
     def _sync_aggregation_mode_availability(self) -> None:
         available = self._available_aggregation_modes()
@@ -2494,7 +2859,9 @@ class SensorDataViewerApp:
         return (("day", "Tag"),)
 
     def _should_show_aggregation_dropdown(self) -> bool:
-        return self.display_mode != "detailed" and len(self._available_aggregation_modes()) > 1
+        return any(mode != "detailed" for mode in self._active_display_modes()) and len(
+            self._available_aggregation_modes()
+        ) > 1
 
     def update_navigation_button_states(self) -> None:
         previous_window = self.get_adjacent_time_window(-1)
